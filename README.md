@@ -1,10 +1,12 @@
-# Random Video Mixer — v1.0.0
+# Random Video Mixer — v1.0.1
+
+**v1.0.1:** Sửa lỗi mở ứng dụng do trùng tên thuộc tính màu và hàm giao diện; kiểm tra khởi động bản EXE trong quá trình build.
 
 Ứng dụng Windows để ghép ngẫu nhiên các clip ngắn thành video dài, xuất hàng loạt theo từng bài nhạc. Không hiệu ứng chuyển cảnh, không upload lên máy chủ, không sửa hoặc xóa source gốc.
 
 ## Cài đặt bản portable (Windows 10/11 64-bit)
 
-1. Vào **Releases** của repository, tải `RandomVideoMixer-Windows.zip` nếu đã có release. Nếu chưa có, vào **Actions → Build Windows portable → Run workflow**, chọn `main`. Nếu muốn tạo release, tích publish và nhập tag `v1.0.0`. Sau khi build chạy thành công, mở lượt chạy đó và tải artifact `RandomVideoMixer-Windows`. Giải nén cho đến khi thấy thư mục chứa `RandomVideoMixer.exe`.
+1. Vào **Releases** của repository, tải `RandomVideoMixer-Windows.zip` nếu đã có release. Nếu chưa có, vào **Actions → Build Windows portable → Run workflow**, chọn `main`. Nếu muốn tạo release, tích publish và nhập tag `v1.0.1`. Sau khi build chạy thành công, mở lượt chạy đó và tải artifact `RandomVideoMixer-Windows`. Giải nén cho đến khi thấy thư mục chứa `RandomVideoMixer.exe`.
 2. Chạy `Setup-FFmpeg.bat` **một lần** để tải FFmpeg + FFprobe về thư mục `bin`. Cần Internet cho bước tải. Không cần quyền admin. Nếu đã cài FFmpeg trong PATH, có thể bỏ qua.
 3. Mở `RandomVideoMixer.exe`. Từ đây xử lý video offline. Trong tab Giới thiệu, chọn Kiểm tra FFmpeg/GPU để xác minh.
 
@@ -16,7 +18,7 @@
 - Giải nén hoặc clone repository. Chạy `Setup-FFmpeg.bat`, sau đó `Run-Source.bat` hoặc `py -3 main.py`.
 - Không có thư viện ngoài bắt buộc để chạy source. Để kéo thả file, chạy `py -3 -m pip install tkinterdnd2==0.4.3`.
 - Để tự build exe portable: chạy `Build-Windows.bat`. Script cài build dependency và gọi PyInstaller. Thành phẩm trong `dist/RandomVideoMixer/`. **Giữ nguyên toàn bộ thư mục** khi chuyển máy.
-- Để kiểm thử: `python -m unittest discover -s tests -v`. Cần FFmpeg trong PATH để chạy các bài integration. Workflow Windows chạy các bài kiểm thử trước khi build. Với một tag mới dạng `v1.0.0`, workflow sẽ tạo release và đính kèm zip sau khi build thành công.
+- Để kiểm thử: `python -m unittest discover -s tests -v`. Cần FFmpeg trong PATH để chạy các bài integration. Workflow Windows chạy các bài kiểm thử trước khi build. Với một tag mới dạng `v1.0.1`, workflow sẽ tạo release và đính kèm zip sau khi build thành công.
 
 ## Hướng dẫn sử dụng
 

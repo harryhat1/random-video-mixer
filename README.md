@@ -1,4 +1,6 @@
-# Random Video Mixer — v1.1.0
+# Random Video Mixer — v1.1.1
+
+**v1.1.1:** Hàng đợi hiển thị bộ mã hóa thực tế, thời gian xử lý và giờ hoàn thành dự kiến từng video, tổng ước tính và tổng thời gian đã chạy. Ước tính được cập nhật theo tiến độ thực tế, không lấy thời lượng video làm thời gian render.
 
 **v1.1.0:** Giao diện Qt neon mới, sidebar, thẻ cấu hình bo góc, danh sách nhạc có kéo thả và nghe thử, tổng thời lượng trực tiếp. Giữ nguyên engine FFmpeg và tương thích data từ v1.0.x.
 
@@ -6,7 +8,7 @@
 
 ## Cài đặt bản portable (Windows 10/11 64-bit)
 
-1. Vào **Releases** của repository, tải `RandomVideoMixer-Windows.zip` nếu đã có release. Nếu chưa có, vào **Actions → Build Windows portable → Run workflow**, chọn `main`. Nếu muốn tạo release, tích publish và nhập tag `v1.1.0`. Sau khi build chạy thành công, mở lượt chạy đó và tải artifact `RandomVideoMixer-Windows`. Giải nén cho đến khi thấy thư mục chứa `RandomVideoMixer.exe`.
+1. Vào **Releases** của repository, tải `RandomVideoMixer-Windows.zip` nếu đã có release. Nếu chưa có, vào **Actions → Build Windows portable → Run workflow**, chọn `main`. Nếu muốn tạo release, tích publish và nhập tag `v1.1.1`. Sau khi build chạy thành công, mở lượt chạy đó và tải artifact `RandomVideoMixer-Windows`. Giải nén cho đến khi thấy thư mục chứa `RandomVideoMixer.exe`.
 2. Chạy `Setup-FFmpeg.bat` **một lần** để tải FFmpeg + FFprobe về thư mục `bin`. Cần Internet cho bước tải. Không cần quyền admin. Nếu đã cài FFmpeg trong PATH, có thể bỏ qua.
 3. Mở `RandomVideoMixer.exe`. Từ đây xử lý video offline. Trong tab Giới thiệu, chọn Kiểm tra FFmpeg/GPU để xác minh.
 
@@ -18,7 +20,7 @@
 - Giải nén hoặc clone repository. Chạy `Setup-FFmpeg.bat`, sau đó `Run-Source.bat` hoặc `py -3 main.py`.
 - Cài giao diện Qt: `py -3 -m pip install PySide6-Essentials==6.8.3` (Run-Source.bat sẽ tự cài nếu thiếu). Kéo thả đã tích hợp sẵn.
 - Để tự build exe portable: chạy `Build-Windows.bat`. Script cài build dependency và gọi PyInstaller. Thành phẩm trong `dist/RandomVideoMixer/`. **Giữ nguyên toàn bộ thư mục** khi chuyển máy.
-- Để kiểm thử: `python -m unittest discover -s tests -v`. Cần FFmpeg trong PATH để chạy các bài integration. Workflow Windows chạy các bài kiểm thử trước khi build. Với một tag mới dạng `v1.1.0`, workflow sẽ tạo release và đính kèm zip sau khi build thành công.
+- Để kiểm thử: `python -m unittest discover -s tests -v`. Cần FFmpeg trong PATH để chạy các bài integration. Workflow Windows chạy các bài kiểm thử trước khi build. Với một tag mới dạng `v1.1.1`, workflow sẽ tạo release và đính kèm zip sau khi build thành công.
 
 ## Hướng dẫn sử dụng
 
@@ -69,7 +71,7 @@ Mặc định 1080p 30 FPS. Original lấy kích thước/FPS của source đầ
 - Prefix, Suffix, Both: thêm tiền/hậu tố. Number: đánh số đầu tên.
 - Nhiều phiên bản sẽ có hậu tố _01, _02...; không nhạc dùng Video_001...; nếu tên file tồn tại tự thêm số. Không ghi đè.
 - Chọn thư mục lưu. **Xem trước / lập hàng đợi** để kiểm tra tên, thời lượng và số clip; **Chạy hàng đợi** hoặc **Bắt đầu xuất** để xử lý.
-- Hàng đợi hiển thị tiến độ và lỗi từng video. Tạm dừng tại ranh giới tác vụ FFmpeg; Dừng hủy tiến trình FFmpeg, dọn file tạm, giữ video đã hoàn thành. Bấm Chạy hàng đợi để thử lại các job chưa hoàn thành trong phiên.
+- Hàng đợi hiển thị tiến độ và lỗi từng video. **Phương thức** là bộ mã hóa thực tế (Fast Mix, GPU NVIDIA/AMD/Intel QSV hoặc CPU x264), cập nhật nếu Auto đổi bộ mã hóa. **TG xử lý** và **Dự kiến xong** có dấu ~ khi đang ước tính, chuyển sang thời gian và giờ thực tế khi đã xong. Phần tổng kết giữ thời gian đã chạy của cả hàng đợi (gồm thời gian tạm dừng và các lượt chạy lại trong cùng hàng đợi). Dự báo tự cập nhật dựa trên tốc độ các job, chưa có số cho đến khi đủ dữ liệu; thời gian có thể thay đổi vì cache, source và phần cứng. Tạm dừng tại ranh giới tác vụ FFmpeg; Dừng hủy tiến trình FFmpeg, dọn file tạm, giữ video đã hoàn thành. Bấm Chạy hàng đợi để thử lại các job chưa hoàn thành trong phiên.
 - Xuất tuần tự 1 video/lần. Bạn có thể thu nhỏ cửa sổ hoặc làm việc khác trong lúc xuất. Không tắt máy hay đóng app khi đang xuất.
 
 ### 7. Cài đặt, preset, lịch sử

@@ -9,6 +9,7 @@ import re
 import shutil
 import threading
 import tempfile
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, QSize
@@ -38,6 +39,22 @@ ACCENTS = {"Purple": "#9060f6", "Blue": "#367bdc", "Teal": "#159c89", "Orange": 
 USER = Qt.ItemDataRole.UserRole
 CHECKED = Qt.CheckState.Checked
 UNCHECKED = Qt.CheckState.Unchecked
+Q_NAME,Q_DURATION,Q_SOURCE,Q_METHOD,Q_PROGRESS,Q_STATUS,Q_RUNTIME,Q_FINISH=range(8)
+ENCODER_LABELS={
+    "copy":"Fast Mix",
+    "libx264":"CPU · x264",
+    "h264_nvenc":"GPU · NVIDIA",
+    "h264_amf":"GPU · AMD",
+    "h264_qsv":"GPU · Intel QSV",
+}
+def finish_clock(seconds=0):
+    try:
+        now=dt.datetime.now()
+        end=now+dt.timedelta(seconds=max(0.,seconds))
+        return end.strftime("%H:%M:%S" if end.date()==now.date() else "%d/%m %H:%M:%S")
+    except (ValueError,OverflowError):
+        return "—"
+
 
 def fmt(n):
     n = round(n or 0)
@@ -148,6 +165,7 @@ class App(QMainWindow):
         self.presets=e.load_json(self.data/"presets.json",{})
         self.controls={}; self.icon_widgets=[]; self.nav=[]; self.busy=False; self.loading=True
         self.events=queue.Queue(); self.cancel=threading.Event(); self.pause=threading.Event()
+        self.queue_timing=None; self.queue_elapsed_previous=0.; self.queue_finish_time=None
         self.scan_id=0; self.source_scan_id=0; self.jobs=[]; self.tracks={}; self.music_errors={}; self.closing=False
         self.setWindowTitle("Random Video Mixer  •  v"+e.VERSION)
         self.setMinimumSize(1040,680)
@@ -162,6 +180,7 @@ class App(QMainWindow):
         self.save_timer=QTimer(self); self.save_timer.setSingleShot(True); self.save_timer.timeout.connect(self.save)
         self.poll_timer=QTimer(self); self.poll_timer.timeout.connect(self.poll); self.poll_timer.start(100)
         self.build(); self.theme(); self.loading=False
+        self.eta_timer=QTimer(self); self.eta_timer.timeout.connect(self.refresh_queue_eta); self.eta_timer.start(1000)
         self.refresh_source(); self.refresh_music(); self.update_dynamic()
 
     def ico(self,kind,size=20):
@@ -351,9 +370,15 @@ class App(QMainWindow):
         return cl
     def build_queue(self):
         p=self.new_page("Hàng đợi xuất video","queue","Kiểm tra kế hoạch, theo dõi tiến độ và nhật ký xử lý.")
-        self.queue_tree=self.table(["Tên thành phẩm","Thời lượng","Source","Tiến độ","Trạng thái"],[0,96,65,86,155]); p.addWidget(self.queue_tree,2)
+        self.queue_tree=self.table(["Tên thành phẩm","Thời lượng","Source","Phương thức","Tiến độ","Trạng thái","TG xử lý","Dự kiến xong"],[0,83,51,130,62,112,92,112]); p.addWidget(self.queue_tree,2)
+        self.queue_tree.horizontalHeaderItem(Q_METHOD).setToolTip("Bộ mã hóa video thực tế được FFmpeg sử dụng; cập nhật khi Auto đổi phương thức.")
+        self.queue_tree.horizontalHeaderItem(Q_RUNTIME).setToolTip("Thời gian xử lý ước tính toàn video; khi kết thúc là thời gian thực tế.")
+        self.queue_tree.horizontalHeaderItem(Q_FINISH).setToolTip("Giờ dự kiến xuất xong theo đồng hồ máy; khi hoàn thành là giờ thực tế.")
         self.progress=QProgressBar(); self.progress.setRange(0,100); p.addWidget(self.progress)
         self.qstatus=wrapped("Chưa có hàng đợi"); p.addWidget(self.qstatus)
+        self.eta_status=wrapped("Đã chạy: 00:00:00  •  Tổng dự kiến: —  •  Còn lại: —  •  Xong lúc: —","etaStatus")
+        self.eta_status.setToolTip("Ước tính từ tốc độ render thực tế; thời gian đã chạy gồm cả thời gian tạm dừng.")
+        p.addWidget(self.eta_status)
         r=row(p); r.addWidget(self.button("Chạy hàng đợi",self.start_queue,"play","primary")); r.addWidget(self.button("Tạm dừng / Tiếp tục",self.toggle_pause))
         r.addWidget(self.button("Dừng",self.stop)); r.addWidget(self.button("Mở output",lambda:self.open_path(self.cfg["output"]),"folder"))
         r.addStretch(); r.addWidget(self.button("Lưu nhật ký",self.export_log))
@@ -445,6 +470,7 @@ class App(QMainWindow):
             QLabel#dropTitle {{ font-size:14px; font-weight:600; }}
             QLabel#stat {{ font-size:26px; font-weight:700; color:{a}; }}
             QLabel#bodyText {{ font-size:14px; padding:5px 0; }}
+            QLabel#etaStatus {{ font-size:13px; font-weight:600; color:{fg}; background:{field}; border:1px solid {border}; border-radius:6px; padding:6px 9px; }}
             QFrame#top {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {header},stop:1 {panel}); border-bottom:1px solid {border}; }}
             QFrame#sidebar {{ background:qlineargradient(x1:0,y1:0,x2:0.2,y2:1,stop:0 {sidebar},stop:0.85 {sidebar},stop:1 {navbg}); border-right:1px solid {border}; }}
             QFrame#card, QFrame#summaryCard {{ background:{panel}; border:1px solid {border}; border-radius:10px; }}
@@ -717,7 +743,7 @@ class App(QMainWindow):
             if cfg["use_music"] and not self.selected: raise e.MixerError("Hãy tích chọn ít nhất 1 bài hoặc tắt nhạc nền.")
         except Exception as ex: self.warn("Kiểm tra cấu hình",ex); return
         self.set_busy(True); self.cancel.clear(); self.pause.clear(); self.navigate(1)
-        self.jobs=[]; self.queue_tree.setRowCount(0); self.qstatus.setText("Đang kiểm tra source và lập kế hoạch…"); self.progress.setValue(0)
+        self.jobs=[]; self.queue_timing=None; self.queue_elapsed_previous=0.; self.queue_finish_time=None; self.queue_tree.setRowCount(0); self.qstatus.setText("Đang kiểm tra source và lập kế hoạch…"); self.progress.setValue(0); self.refresh_queue_eta()
         def prep():
             try:
                 clips=[]; errors=0
@@ -737,27 +763,67 @@ class App(QMainWindow):
         threading.Thread(target=prep,daemon=True).start()
     def start_queue(self):
         if self.busy or not self.jobs: return
-        cfg=self.job_cfg; jobs=[(i,j) for i,j in enumerate(self.jobs) if self.queue_tree.item(i,4).text()!="Hoàn thành"]
+        cfg=self.job_cfg; jobs=[(i,j) for i,j in enumerate(self.jobs) if self.queue_tree.item(i,Q_STATUS).text()!="Hoàn thành"]
         if not jobs: return
         self.set_busy(True); self.cancel.clear(); self.pause.clear()
+        if self.queue_timing is not None and self.queue_timing.ended is not None:
+            self.queue_elapsed_previous+=self.queue_timing.elapsed(self.queue_timing.ended)
+        self.queue_timing=e.QueueTiming({i:j.duration for i,j in jobs},time.monotonic())
+        self.queue_finish_time=None
+        for i,_ in jobs:
+            for c,value in ((Q_METHOD,"Chờ"),(Q_PROGRESS,"0%"),(Q_STATUS,"Chờ"),(Q_RUNTIME,"—"),(Q_FINISH,"—")):
+                self.queue_cell(i,c,value,value)
+        self.progress.setValue(0); self.refresh_queue_eta()
         def work():
-            enc=e.Engine(self.data/"cache",self.cancel,self.pause,lambda s:self.events.put(("log",s)))
+            enc=e.Engine(self.data/"cache",self.cancel,self.pause,lambda s:self.events.put(("log",s)),
+                         lambda on:self.events.put(("paused",(on,time.monotonic()))))
             done=0
             for i,j in jobs:
                 try:
-                    enc.checkpoint(); self.events.put(("job",(i,0,"Đang xử lý")))
-                    result=enc.render(j,cfg,lambda v:self.events.put(("job",(i,v,"Đang xử lý")))); self.events.put(("done",(i,j,result,cfg)))
+                    enc.checkpoint(); self.events.put(("job_begin",(i,time.monotonic())))
+                    result=enc.render(j,cfg,
+                        lambda v:self.events.put(("job",(i,v))),
+                        lambda name:self.events.put(("encoder",(i,name,time.monotonic()))))
+                    self.events.put(("done",(i,j,result,cfg,time.monotonic(),dt.datetime.now())))
                 except e.Cancelled:
-                    self.events.put(("job",(i,0,"Đã dừng"))); break
+                    self.events.put(("job_end",(i,"Đã dừng",time.monotonic()))); break
                 except Exception as ex:
-                    self.events.put(("log",f"LỖI {j.output.name}: {ex}")); self.events.put(("job",(i,0,"Lỗi - xem nhật ký")))
+                    self.events.put(("log",f"LỖI {j.output.name}: {ex}")); self.events.put(("job_end",(i,"Lỗi - xem nhật ký",time.monotonic())))
                 finally: done+=1; self.events.put(("total",100*done/len(jobs)))
-            self.events.put(("finished",self.cancel.is_set()))
+            self.events.put(("finished",(self.cancel.is_set(),time.monotonic(),dt.datetime.now())))
         threading.Thread(target=work,daemon=True).start()
+    def queue_cell(self,i,c,text,tip=None):
+        item=self.queue_tree.item(i,c)
+        if item is not None:
+            if item.text()!=text: item.setText(text)
+            if tip is not None: item.setToolTip(tip)
+
+    def refresh_queue_eta(self):
+        timing=self.queue_timing
+        if timing is None:
+            self.eta_status.setText("Đã chạy: 00:00:00  •  Tổng dự kiến: —  •  Còn lại: —  •  Xong lúc: —")
+            return
+        now=time.monotonic()
+        elapsed=self.queue_elapsed_previous+timing.elapsed(now)
+        if timing.ended is not None:
+            end=self.queue_finish_time.strftime("%H:%M:%S") if self.queue_finish_time else "—"
+            self.eta_status.setText(f"Tổng thời gian đã chạy: {fmt(elapsed)}  •  Kết thúc lúc: {end}")
+            return
+        remaining,rows=timing.forecast(now)
+        paused=self.pause.is_set() or timing.paused_since is not None
+        for i,(estimate,finish) in rows.items():
+            self.queue_cell(i,Q_RUNTIME,"Đang tính…" if estimate is None and i==timing.active else ("—" if estimate is None else "~"+fmt(estimate)),"Tổng thời gian xử lý dự kiến của video")
+            self.queue_cell(i,Q_FINISH,"Tạm dừng" if paused else ("—" if finish is None else "~"+finish_clock(finish)),"Giờ hoàn thành dự kiến, tính cả những video đứng trước")
+        total="Đang tính…" if remaining is None else "~"+fmt(elapsed+remaining)
+        rem="Đang tính…" if remaining is None else "~"+fmt(remaining)
+        end="Tạm dừng" if paused else ("—" if remaining is None else "~"+finish_clock(remaining))
+        self.eta_status.setText(f"Đã chạy: {fmt(elapsed)}  •  Tổng dự kiến: {total}  •  Còn lại: {rem}  •  Xong lúc: {end}")
+
     def toggle_pause(self):
         if self.busy:
             if self.pause.is_set(): self.pause.clear(); self.qstatus.setText("Tiếp tục xử lý…")
             else: self.pause.set(); self.qstatus.setText("Sẽ tạm dừng sau đoạn đang xử lý.")
+            self.refresh_queue_eta()
     def stop(self):
         if self.busy: self.cancel.set(); self.pause.clear(); self.qstatus.setText("Đang dừng…")
     def poll(self):
@@ -776,7 +842,7 @@ class App(QMainWindow):
                     if token==self.source_scan_id: self.source_info.setText(f"{len(self.source)} đường dẫn  •  {n} clip video")
                 elif kind=="planned":
                     self.jobs,self.job_cfg,auto=data
-                    for j in self.jobs: self.append(self.queue_tree,[j.output.name,fmt(j.duration),len(j.segments),"0%","Chờ"])
+                    for j in self.jobs: self.append(self.queue_tree,[j.output.name,fmt(j.duration),len(j.segments),"Chờ","0%","Chờ","—","—"])
                     self.set_busy(False); self.qstatus.setText(f"{len(self.jobs)} video đã lập kế hoạch")
                     if auto and not self.closing and not self.cancel.is_set(): self.start_queue()
                 elif kind=="planerror":
@@ -784,10 +850,28 @@ class App(QMainWindow):
                     if not self.closing: self.warn("Không thể lập kế hoạch",data)
                 elif kind=="log": self.log(data)
                 elif kind=="system": self.system_status.setText(data)
+                elif kind=="job_begin":
+                    i,t=data; self.queue_timing.begin(i,t)
+                    self.queue_cell(i,Q_METHOD,"Đang chọn…"); self.queue_cell(i,Q_PROGRESS,"0%"); self.queue_cell(i,Q_STATUS,"Đang xử lý"); self.refresh_queue_eta()
+                elif kind=="encoder":
+                    i,enc,t=data; self.queue_timing.method(i,enc,t)
+                    self.queue_cell(i,Q_METHOD,ENCODER_LABELS.get(enc,enc),f"FFmpeg: {enc}")
+                    self.queue_cell(i,Q_PROGRESS,"0%"); self.refresh_queue_eta()
+                elif kind=="paused":
+                    on,t=data; self.queue_timing.set_paused(on,t); self.refresh_queue_eta()
                 elif kind=="job":
-                    i,v,s=data; self.queue_tree.item(i,3).setText(f"{v*100:.0f}%"); self.queue_tree.item(i,4).setText(s)
+                    i,v=data; self.queue_timing.step(i,v)
+                    self.queue_cell(i,Q_PROGRESS,f"{min(v,.99)*100:.0f}%")
+                elif kind=="job_end":
+                    i,status,t=data; actual=self.queue_timing.complete(i,t,False)
+                    self.queue_cell(i,Q_STATUS,status); self.queue_cell(i,Q_RUNTIME,fmt(actual),"Thời gian thực tế trước khi dừng/lỗi"); self.queue_cell(i,Q_FINISH,"—")
+                    self.refresh_queue_eta()
                 elif kind=="done":
-                    i,j,enc,cfg=data; self.queue_tree.item(i,3).setText("100%"); self.queue_tree.item(i,4).setText("Hoàn thành")
+                    i,j,enc,cfg,t,wall=data; actual=self.queue_timing.complete(i,t,True)
+                    self.queue_cell(i,Q_METHOD,ENCODER_LABELS.get(enc,enc),f"FFmpeg: {enc}")
+                    self.queue_cell(i,Q_PROGRESS,"100%"); self.queue_cell(i,Q_STATUS,"Hoàn thành")
+                    self.queue_cell(i,Q_RUNTIME,fmt(actual),"Thời gian xử lý thực tế"); self.queue_cell(i,Q_FINISH,wall.strftime("%H:%M:%S"),"Hoàn thành thực tế: "+wall.strftime("%d/%m/%Y %H:%M:%S"))
+                    self.refresh_queue_eta()
                     self.log("Hoàn thành: "+str(j.output))
                     if cfg["save_history"]:
                         self.history.append(dict(time=dt.datetime.now().isoformat(timespec="seconds"),output=str(j.output),duration=j.duration,encoder=enc)); e.save_json(self.data/"history.json",self.history); self.draw_history()
@@ -797,11 +881,17 @@ class App(QMainWindow):
                         e.save_json(self.data/"usage.json",self.usage)
                 elif kind=="total": self.progress.setValue(round(data))
                 elif kind=="finished":
-                    self.set_busy(False)
-                    completed=sum(self.queue_tree.item(i,4).text()=="Hoàn thành" for i in range(self.queue_tree.rowCount()))
-                    s=f"{'Đã dừng' if data else 'Đã xử lý'} · {completed}/{len(self.jobs)} video hoàn thành."
-                    self.qstatus.setText(s); self.log(s)
-                    if self.cfg["notify"] and not self.closing: self.info("Random Video Mixer",s)
+                    stopped,t,wall=data; self.set_busy(False)
+                    self.queue_timing.finish(t); self.queue_finish_time=wall
+                    for i in self.queue_timing.durations:
+                        if i not in self.queue_timing.finished:
+                            self.queue_cell(i,Q_RUNTIME,"—"); self.queue_cell(i,Q_FINISH,"—")
+                    self.refresh_queue_eta()
+                    completed=sum(self.queue_tree.item(i,Q_STATUS).text()=="Hoàn thành" for i in range(self.queue_tree.rowCount()))
+                    total=fmt(self.queue_elapsed_previous+self.queue_timing.elapsed(t))
+                    s=f"{'Đã dừng' if stopped else 'Đã xử lý'} · {completed}/{len(self.jobs)} video hoàn thành."
+                    self.qstatus.setText(s); self.log(s+" Tổng thời gian đã chạy: "+total)
+                    if self.cfg["notify"] and not self.closing: self.info("Random Video Mixer",s+"\nTổng thời gian đã chạy: "+total)
         except queue.Empty: pass
         if self.closing and not self.busy: self.close()
     def closeEvent(self,event):
@@ -846,8 +936,26 @@ def smoke_test(result_path):
             w.controls["output"].setText(r"D:\Output\Video")
             qt.processEvents()
             assert w.grab().save(str(result.with_suffix(".png")))
+            cfg={**e.DEFAULTS,"notify":False,"save_history":False,"save_usage":False}
+            jobs=[e.Job(None,100.,Path(td)/"One.mp4",[]),e.Job(None,200.,Path(td)/"Two.mp4",[])]
+            w.events.put(("planned",(jobs,cfg,False))); w.poll()
+            assert w.queue_tree.columnCount()==8
+            t=time.monotonic()-20
+            w.queue_timing=e.QueueTiming({0:100.,1:200.},t)
+            w.events.put(("job_begin",(0,t)))
+            w.events.put(("encoder",(0,"h264_qsv",t)))
+            w.events.put(("job",(0,.5))); w.poll(); w.refresh_queue_eta()
+            assert w.queue_tree.item(0,Q_METHOD).text()=="GPU · Intel QSV"
+            assert w.queue_tree.item(1,Q_FINISH).text().startswith("~")
+            w.events.put(("encoder",(0,"libx264",t+19))); w.poll()
+            assert w.queue_tree.item(0,Q_METHOD).text()=="CPU · x264" and w.queue_tree.item(0,Q_PROGRESS).text()=="0%"
+            w.cfg["notify"]=False
+            w.events.put(("done",(0,jobs[0],"libx264",cfg,t+20,dt.datetime.now())))
+            w.events.put(("finished",(True,t+20,dt.datetime.now()))); w.poll()
+            assert w.queue_tree.item(0,Q_RUNTIME).text()=="00:00:20"
+            assert "Tổng thời gian đã chạy: 00:00:20" in w.eta_status.text()
             w.close(); qt.processEvents(); w.style_files.cleanup()
-            result.write_text("PASS: six pages, all themes, saved settings, method descriptions, music selection, summary, screenshot.\n",encoding="utf-8")
+            result.write_text("PASS: six pages, all themes, saved settings, method descriptions, music selection, summary, screenshot, queue encoder fallback and ETA.\n",encoding="utf-8")
     except BaseException:
         result.write_text(traceback.format_exc(),encoding="utf-8"); raise
     finally: e.settings_path=original_settings_path

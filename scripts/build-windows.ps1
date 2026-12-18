@@ -8,4 +8,17 @@ Assert-LastExit
 Assert-LastExit
 $dest = 'dist/RandomVideoMixer'
 Copy-Item README.md,THIRD_PARTY_NOTICES.md,Setup-FFmpeg.bat,Setup-FFmpeg.ps1 -Destination $dest -Force
+$smoke = Join-Path (Resolve-Path $dest).Path 'gui-smoke.txt'
+if (Test-Path -LiteralPath $smoke) { Remove-Item -LiteralPath $smoke }
+$exe = Join-Path (Resolve-Path $dest).Path 'RandomVideoMixer.exe'
+$proc = Start-Process -FilePath $exe -ArgumentList @('--smoke-test', ('"' + $smoke + '"')) -PassThru
+if (-not $proc.WaitForExit(60000)) {
+    $proc.Kill()
+    throw 'GUI startup smoke test timed out.'
+}
+if (Test-Path -LiteralPath $smoke) { Get-Content -LiteralPath $smoke }
+if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $smoke) -or -not ((Get-Content -LiteralPath $smoke -Raw).StartsWith('PASS:'))) {
+    throw "Packaged GUI startup smoke test failed."
+}
+Remove-Item -LiteralPath $smoke
 Write-Host "Ready: $dest/RandomVideoMixer.exe"

@@ -1,400 +1,708 @@
-"""Vietnamese desktop GUI for Random Video Mixer."""
+"""Random Video Mixer — Qt desktop interface."""
 from __future__ import annotations
+
 import datetime as dt
-import json, os, queue, shutil, subprocess, threading, tkinter as tk
+import json
+import os
+import queue
+import re
+import shutil
+import threading
+import tempfile
 from pathlib import Path
-from tkinter import ttk, filedialog, messagebox, simpledialog
+
+from PySide6.QtCore import Qt, QTimer, QUrl, QSize
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPalette, QIcon, QPixmap, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QPointF
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QCheckBox,
+    QRadioButton, QButtonGroup, QComboBox, QLineEdit, QSpinBox, QSlider, QGroupBox,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QScrollArea,
+    QHBoxLayout, QVBoxLayout, QGridLayout, QStackedWidget, QProgressBar,
+    QPlainTextEdit, QFileDialog, QMessageBox, QInputDialog, QSizePolicy
+)
 from . import engine as e
 
-METHODS={
- "Auto":"Tự kiểm tra source và phần cứng: ưu tiên Fast Mix, sau đó GPU, cuối cùng CPU. GPU lỗi sẽ thử lại bằng CPU.",
- "Fast Mix":"Ghép không mã hóa lại hình ảnh. Rất nhanh, giữ chất lượng gốc. Cần H.264 đồng nhất, đúng kích thước/FPS, tắt âm gốc. Điểm cắt cuối có thể lệch vài khung hình.",
- "GPU Render":"Mã hóa H.264 bằng NVIDIA NVENC, AMD AMF hoặc Intel Quick Sync. Hữu ích khi source khác thông số. Tốc độ và chất lượng phụ thuộc GPU.",
- "CPU Render":"Mã hóa H.264 bằng libx264 trên CPU. Tương thích rộng, thường chậm hơn GPU; có thể chạy khi không có GPU chuyên dụng."}
-RANDOM={"Normal":"Xáo trộn độc lập từng video, không lặp trong một vòng source.",
-        "Smart":"Ưu tiên clip ít được dùng, kể cả lịch sử trước đó nếu đã bật lưu.",
-        "Unique":"Dùng hết kho trước khi tái sử dụng clip trong cùng batch."}
-ACCENTS={"Purple":"#8064ef","Blue":"#3478d7","Teal":"#159c89","Orange":"#c77530","Pink":"#d25c95","Slate":"#64748b"}
-def fmt(n):
-    if not n: return "00:00:00"
-    n=round(n); return f"{n//3600:02}:{n%3600//60:02}:{n%60:02}"
-def open_path(path):
-    p=Path(path)
-    if not p.exists(): messagebox.showwarning("Không tìm thấy",str(p)); return
-    if os.name=="nt": os.startfile(str(p))
-    else: subprocess.Popen(["xdg-open",str(p)])
+METHODS = {
+    "Auto": "Tự kiểm tra source và phần cứng: ưu tiên Fast Mix, sau đó GPU, cuối cùng CPU. GPU lỗi sẽ thử lại bằng CPU.",
+    "Fast Mix": "Ghép không mã hóa lại hình ảnh. Rất nhanh, giữ chất lượng gốc. Cần H.264 đồng nhất, đúng kích thước/FPS, tắt âm gốc. Điểm cắt cuối có thể lệch vài khung hình.",
+    "GPU Render": "Mã hóa H.264 bằng NVIDIA NVENC, AMD AMF hoặc Intel Quick Sync. Hữu ích khi source khác thông số. Tốc độ và chất lượng phụ thuộc GPU.",
+    "CPU Render": "Mã hóa H.264 bằng libx264 trên CPU. Tương thích rộng, thường chậm hơn GPU; có thể chạy khi không có GPU chuyên dụng.",
+}
+RANDOM = {
+    "Normal": "Xáo trộn độc lập từng video, không lặp trong một vòng source.",
+    "Smart": "Ưu tiên clip ít được dùng, kể cả lịch sử trước đó nếu đã bật lưu.",
+    "Unique": "Dùng hết kho trước khi tái sử dụng clip trong cùng batch.",
+}
+ACCENTS = {"Purple": "#9060f6", "Blue": "#367bdc", "Teal": "#159c89", "Orange": "#cd7836", "Pink": "#d25c95", "Slate": "#64748b"}
+USER = Qt.ItemDataRole.UserRole
+CHECKED = Qt.CheckState.Checked
+UNCHECKED = Qt.CheckState.Unchecked
 
-class App:
-    def __init__(self,root):
-        self.root=root; self.data=e.settings_path(); self.statefile=self.data/"settings.json"
+def fmt(n):
+    n = round(n or 0)
+    return f"{n//3600:02}:{n%3600//60:02}:{n%60:02}"
+
+def icon(kind, color, size=24):
+    """Small, resolution-aware line icons; no platform emoji fonts needed."""
+    pm = QPixmap(size * 2, size * 2)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(size/24, size/24)
+    p.setPen(QPen(QColor(color), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    def line(x,y,a,b): p.drawLine(QPointF(x,y), QPointF(a,b))
+    def poly(points): p.drawPolyline(QPolygonF([QPointF(*pt) for pt in points]))
+    if kind in ("film","logo"):
+        p.drawRoundedRect(3,5,18,14,2,2)
+        for x in (6,18):
+            line(x,5,x,19)
+            for y in (9,15): line(x-3 if x==6 else x,y,x if x==6 else x+3,y)
+        if kind=="logo": poly([(10,9),(15,12),(10,15),(10,9)])
+    elif kind=="clock":
+        p.drawEllipse(3,3,18,18); line(12,12,12,6); line(12,12,16,14)
+    elif kind=="shuffle":
+        poly([(3,6),(7,6),(16,18),(21,18)]); poly([(17,14),(21,18),(17,22)])
+        poly([(3,18),(7,18),(16,6),(21,6)]); poly([(17,2),(21,6),(17,10)])
+    elif kind=="music":
+        poly([(9,18),(9,5),(20,3),(20,16)]); line(9,9,20,7)
+        p.drawEllipse(3,15,6,5); p.drawEllipse(14,13,6,5)
+    elif kind=="folder":
+        poly([(3,19),(3,5),(10,5),(12,8),(21,8),(21,19),(3,19)])
+    elif kind=="queue":
+        for y in (5,12,19): line(4,y,6,y); line(10,y,20,y)
+    elif kind=="history":
+        p.drawArc(3,3,18,18,35*16,300*16); poly([(2,5),(2,11),(8,11)]); line(12,12,12,6); line(12,12,16,14)
+    elif kind=="settings":
+        p.drawEllipse(5,5,14,14); p.drawEllipse(9,9,6,6)
+        for x,y,a,b in [(12,2,12,5),(12,19,12,22),(2,12,5,12),(19,12,22,12),(5,5,3,3),(19,19,21,21),(19,5,21,3),(5,19,3,21)]: line(x,y,a,b)
+    elif kind=="info":
+        p.drawEllipse(3,3,18,18); line(12,11,12,17); line(12,7,12,7.2)
+    elif kind=="upload":
+        p.drawArc(3,8,18,12,0,180*16); poly([(3,14),(3,20),(21,20),(21,14)])
+        poly([(8,10),(12,6),(16,10)]); line(12,6,12,17)
+    elif kind=="play":
+        poly([(8,5),(19,12),(8,19),(8,5)])
+    else:
+        p.drawRoundedRect(4,5,16,14,2,2); line(8,9,16,9); line(8,14,16,14)
+    p.end()
+    return QIcon(pm)
+
+def layout(parent=None, horizontal=False, margins=(0,0,0,0), spacing=6):
+    lay = QHBoxLayout(parent) if horizontal else QVBoxLayout(parent)
+    lay.setContentsMargins(*margins)
+    lay.setSpacing(spacing)
+    return lay
+
+def label(text="", role=""):
+    w = QLabel(text)
+    if role: w.setObjectName(role)
+    return w
+
+def row(container, spacing=8):
+    w = QWidget(); l = layout(w, True, spacing=spacing); container.addWidget(w)
+    return l
+
+def wrapped(text="", role="muted"):
+    w=label(text,role); w.setWordWrap(True); return w
+
+class DropFrame(QFrame):
+    def __init__(self, callback):
+        super().__init__()
+        self.callback=callback; self.setAcceptDrops(True)
+    def dragEnterEvent(self,event):
+        if event.mimeData().hasUrls(): event.acceptProposedAction()
+    def dropEvent(self,event):
+        self.callback([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
+        event.acceptProposedAction()
+
+class DropTable(QTableWidget):
+    def __init__(self, callback=None):
+        super().__init__()
+        self.callback=callback
+        if callback:
+            self.setAcceptDrops(True); self.viewport().setAcceptDrops(True)
+            self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+    def dragEnterEvent(self,event):
+        if self.callback and event.mimeData().hasUrls(): event.acceptProposedAction()
+        else: super().dragEnterEvent(event)
+    def dragMoveEvent(self,event):
+        if self.callback and event.mimeData().hasUrls(): event.acceptProposedAction()
+        else: super().dragMoveEvent(event)
+    def dropEvent(self,event):
+        if self.callback and event.mimeData().hasUrls():
+            self.callback([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
+            event.acceptProposedAction()
+        else: super().dropEvent(event)
+
+class App(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.data=e.settings_path(); self.statefile=self.data/"settings.json"
         raw=e.load_json(self.statefile,{})
-        if not isinstance(raw,dict): raw={}
-        self.cfg={**e.DEFAULTS,**raw}
+        self.cfg={**e.DEFAULTS,**(raw if isinstance(raw,dict) else {})}
         if not self.cfg["restore_music"]: self.cfg["music"]=[]; self.cfg["selected"]=[]
         self.source=list(self.cfg["source"]); self.music=list(self.cfg["music"]); self.selected=set(self.cfg["selected"])
         self.usage=e.load_json(self.data/"usage.json",{}); self.history=e.load_json(self.data/"history.json",[])
         self.presets=e.load_json(self.data/"presets.json",{})
-        self.v={k:(tk.BooleanVar(master=root,value=v) if isinstance(v,bool) else tk.StringVar(master=root,value=str(v))) for k,v in self.cfg.items() if k not in ("source","music","selected","geometry")}
+        self.controls={}; self.icon_widgets=[]; self.nav=[]; self.busy=False; self.loading=True
         self.events=queue.Queue(); self.cancel=threading.Event(); self.pause=threading.Event()
-        self.busy=False; self.scan_id=0; self.jobs=[]; self.tracks={}; self.music_errors={}; self.save_after=None
-        self.root.title("Random Video Mixer  •  v"+e.VERSION)
-        try: self.root.geometry(self.cfg["geometry"])
-        except tk.TclError: self.root.geometry("1320x850")
-        self.root.minsize(950,670)
-        self.style=ttk.Style(root); self.style.theme_use("clam")
-        self.theme()
-        self.build()
-        for key,var in self.v.items(): var.trace_add("write",lambda *_ ,k=key:self.changed(k))
-        self.root.protocol("WM_DELETE_WINDOW",self.close)
-        self.root.after(100,self.poll)
-        self.refresh_source(); self.refresh_music()
+        self.scan_id=0; self.source_scan_id=0; self.jobs=[]; self.tracks={}; self.music_errors={}; self.closing=False
+        self.setWindowTitle("Random Video Mixer  •  v"+e.VERSION)
+        self.setMinimumSize(1040,680)
+        match=re.match(r"(\d+)x(\d+)(?:([+-]\d+)([+-]\d+))?",str(self.cfg.get("geometry","")))
+        if match:
+            self.resize(int(match[1]),int(match[2]))
+            if match[3] and match[4]:
+                x,y=int(match[3]),int(match[4])
+                if any(s.availableGeometry().contains(x+50,y+50) for s in QApplication.screens()): self.move(x,y)
+        else: self.resize(1320,850)
+        self.style_files=tempfile.TemporaryDirectory(prefix="rvm-style-")
+        self.save_timer=QTimer(self); self.save_timer.setSingleShot(True); self.save_timer.timeout.connect(self.save)
+        self.poll_timer=QTimer(self); self.poll_timer.timeout.connect(self.poll); self.poll_timer.start(100)
+        self.build(); self.theme(); self.loading=False
+        self.refresh_source(); self.refresh_music(); self.update_dynamic()
 
+    def ico(self,kind,size=20):
+        w=QLabel(); w.setFixedSize(size,size); self.icon_widgets.append((w,kind,size)); return w
+    def button(self,text,callback,kind=None,role="",tip=None):
+        b=QPushButton(text); b.setCursor(Qt.CursorShape.PointingHandCursor)
+        if role: b.setObjectName(role)
+        if kind: self.icon_widgets.append((b,kind,17)); b.setIconSize(QSize(17,17))
+        if tip: b.setToolTip(tip)
+        b.clicked.connect(lambda _checked=False:callback())
+        return b
+    def card(self,title,kind,subtitle=None):
+        f=QFrame(); f.setObjectName("card")
+        l=layout(f,margins=(14,10,14,10),spacing=6)
+        head=row(l); head.addWidget(self.ico(kind,21)); head.addWidget(label(title,"section")); head.addStretch()
+        if subtitle: l.addWidget(wrapped(subtitle))
+        return f,l,head
+    def scroll(self,content):
+        s=QScrollArea(); s.setWidgetResizable(True); s.setFrameShape(QFrame.Shape.NoFrame)
+        s.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); s.setWidget(content)
+        return s
+    def check(self,text,key):
+        w=QCheckBox(text); w.setChecked(bool(self.cfg[key])); self.controls[key]=w
+        w.toggled.connect(lambda value,k=key:self.changed(k,value)); return w
+    def combo(self,key,choices):
+        w=QComboBox()
+        for item in choices:
+            data,text=(item,item) if isinstance(item,str) else item
+            w.addItem(text,data)
+        i=w.findData(str(self.cfg[key])); w.setCurrentIndex(max(0,i))
+        self.controls[key]=w; w.currentIndexChanged.connect(lambda _,k=key,c=w:self.changed(k,c.currentData()))
+        return w
+    def edit(self,key,placeholder=""):
+        w=QLineEdit(str(self.cfg[key])); w.setPlaceholderText(placeholder); self.controls[key]=w
+        w.textChanged.connect(lambda value,k=key:self.changed(k,value)); return w
+    def spin(self,key,lo,hi):
+        w=QSpinBox(); w.setRange(lo,hi)
+        try: w.setValue(int(self.cfg[key]))
+        except (TypeError,ValueError): w.setValue(lo)
+        w.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.controls[key]=w; w.valueChanged.connect(lambda val,k=key:self.changed(k,str(val))); return w
+    def field(self,lay,title,w):
+        lay.addWidget(label(title,"fieldLabel")); lay.addWidget(w)
+    def table(self,heads,widths,drop=None):
+        t=DropTable(drop); t.setColumnCount(len(heads)); t.setHorizontalHeaderLabels(heads)
+        t.verticalHeader().hide(); t.verticalHeader().setDefaultSectionSize(31)
+        t.setShowGrid(False); t.setAlternatingRowColors(True); t.setWordWrap(False)
+        t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        t.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        t.horizontalHeader().setHighlightSections(False)
+        t.horizontalHeader().setMinimumSectionSize(30)
+        for i,width in enumerate(widths):
+            if width==0: t.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeMode.Stretch)
+            else: t.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeMode.Fixed); t.setColumnWidth(i,width)
+        return t
+    def append(self,t,values):
+        r=t.rowCount(); t.insertRow(r)
+        for c,v in enumerate(values):
+            it=QTableWidgetItem(str(v)); it.setToolTip(str(v)); t.setItem(r,c,it)
+        return r
+    def build(self):
+        root=QWidget(); root.setObjectName("root"); self.setCentralWidget(root)
+        base=layout(root,spacing=0)
+        top=QFrame(); top.setObjectName("top"); top.setFixedHeight(66)
+        h=layout(top,True,(20,7,20,7),12)
+        h.addWidget(self.ico("logo",37))
+        title=QWidget(); tl=layout(title,spacing=1)
+        trow=row(tl,6); trow.addWidget(label("Random Video Mixer","brand")); trow.addWidget(label("v"+e.VERSION,"version")); trow.addStretch()
+        tl.addWidget(label("Ghép video ngẫu nhiên từ kho source  •  Xuất hàng loạt theo nhạc","muted")); h.addWidget(title,1)
+        h.addWidget(self.button("Giao diện",self.cycle_theme,"settings",tip="Chuyển sáng / tối / hệ thống"))
+        base.addWidget(top)
+        body=row(base,0)
+        side=QFrame(); side.setObjectName("sidebar"); side.setFixedWidth(175)
+        sl=layout(side,margins=(9,15,9,12),spacing=7)
+        for i,(name,kind) in enumerate([("Tạo video","film"),("Hàng đợi xuất","queue"),("Lịch sử","history"),("Cài đặt","settings"),("Preset","shuffle"),("Giới thiệu","info")]):
+            b=self.button(name,lambda i=i:self.navigate(i),kind,"nav"); b.setCheckable(True); b.setMinimumHeight(43)
+            self.nav.append(b); sl.addWidget(b)
+        sl.addStretch(); footer=label("FFmpeg  •  Offline","muted"); footer.setAlignment(Qt.AlignmentFlag.AlignCenter); sl.addWidget(footer)
+        body.addWidget(side)
+        self.pages=QStackedWidget(); body.addWidget(self.pages,1)
+        self.build_create(); self.build_queue(); self.build_history(); self.build_settings(); self.build_presets(); self.build_about()
+        self.navigate(0)
+    def navigate(self,i):
+        self.pages.setCurrentIndex(i)
+        for n,b in enumerate(self.nav): b.setChecked(i==n)
+    def build_create(self):
+        page=QWidget(); self.pages.addWidget(page)
+        body=layout(page,True,(12,12,12,12),10)
+        left=QWidget(); lv=layout(left,margins=(0,0,2,0),spacing=8)
+        src,s,head=self.card("1. Nguồn Video (Source)","film")
+        head.addWidget(self.button("＋ File",self.add_source_files,role="small")); head.addWidget(self.button("Thư mục",self.add_source_folder,"folder","small"))
+        self.source_tree=self.table(["Đường dẫn nguồn"],[0],lambda p:self.drop_paths(p,"video"))
+        self.source_tree.setFixedHeight(59); self.source_tree.horizontalHeader().hide(); self.source_tree.verticalHeader().setDefaultSectionSize(29)
+        s.addWidget(self.source_tree)
+        r=row(s); self.source_info=label("0 nguồn  •  Kéo thả file hoặc thư mục","muted"); r.addWidget(self.source_info,1)
+        r.addWidget(self.button("Xóa",self.remove_source,role="small",tip="Xóa mục đang chọn khỏi danh sách; nếu không chọn, xóa toàn bộ.")) 
+        s.addWidget(self.check("Quét cả thư mục con","recursive")); lv.addWidget(src)
+
+        timing,t,_=self.card("2. Thời lượng Video","clock")
+        self.music_radio=QRadioButton("Theo thời lượng từng file nhạc")
+        self.custom_radio=QRadioButton("Thời lượng tùy chỉnh")
+        self.duration_group=QButtonGroup(self); self.duration_group.addButton(self.music_radio); self.duration_group.addButton(self.custom_radio)
+        self.music_radio.setChecked(self.cfg["duration_mode"]=="music")
+        self.custom_radio.setChecked(self.cfg["duration_mode"]!="music")
+        self.music_radio.toggled.connect(lambda on:self.changed("duration_mode","music") if on else None)
+        self.custom_radio.toggled.connect(lambda on:self.changed("duration_mode","custom") if on else None)
+        t.addWidget(self.music_radio)
+        r=row(t,5); r.addWidget(self.custom_radio); r.addStretch()
+        self.time_spins=[]
+        for i,(key,hi) in enumerate([("hours",24),("minutes",59),("seconds",59)]):
+            if i:r.addWidget(label(":","muted"))
+            w=self.spin(key,0,hi); w.setFixedWidth(54); w.setToolTip({"hours":"Giờ","minutes":"Phút","seconds":"Giây"}[key]); self.time_spins.append(w); r.addWidget(w)
+        r.addWidget(label("H:M:S","muted"))
+        r=row(t); r.addWidget(label("Số phiên bản trên mỗi bài nhạc")); r.addStretch()
+        n=self.spin("count",1,1000); n.setFixedWidth(78); r.addWidget(n)
+        lv.addWidget(timing)
+
+        mix,m,_=self.card("3. Xáo trộn & Ghép nối","shuffle")
+        r=row(m); r.addWidget(label("Chế độ xáo trộn")); r.addWidget(self.combo("random_mode",[("Smart","Random Smart"),("Normal","Random thường"),("Unique","Unique · dùng hết kho")]),1)
+        self.random_hint=wrapped(); m.addWidget(self.random_hint)
+        m.addWidget(self.check("Cho phép xáo lại khi hết kho source","repeat"))
+        m.addWidget(self.check("Loại bỏ âm thanh gốc của video source","mute"))
+        m.addWidget(wrapped("ⓘ  Tránh lặp clip liên tiếp khi có thể · Không chuyển cảnh.")); lv.addWidget(mix)
+
+        out,o,_=self.card("4. Cấu hình Xuất Video","settings")
+        grid=QGridLayout(); grid.setHorizontalSpacing(10); grid.setVerticalSpacing(3)
+        fields=[("Độ phân giải",self.combo("resolution",[("Original","Gốc"),("720p","720p · HD"),("1080p","1080p · Full HD"),("1440p","1440p · 2K"),("2160p","2160p · 4K")])),
+                ("Phương thức xử lý",self.combo("method",[("Auto","Auto (khuyến nghị)"),"Fast Mix","GPU Render","CPU Render"])),
+                ("Frame rate",self.combo("fps",[("Original","Gốc")]+[(n,n+" FPS") for n in ("24","25","30","50","60")])),
+                ("Quy tắc đặt tên",self.combo("naming",[("Original","Giữ nguyên tên nhạc"),("Prefix","Thêm tiền tố"),("Suffix","Thêm hậu tố"),("Both","Tiền tố + hậu tố"),("Number","Đánh số")]))]
+        for i,(title,w) in enumerate(fields):
+            rr,cc=divmod(i,2); grid.addWidget(label(title,"fieldLabel"),rr*2,cc); grid.addWidget(w,rr*2+1,cc)
+        grid.setColumnStretch(0,1); grid.setColumnStretch(1,1); o.addLayout(grid)
+        self.method_hint=wrapped(); o.addWidget(self.method_hint)
+        self.name_options=QWidget(); no=layout(self.name_options,True,spacing=6); no.addWidget(self.edit("prefix","Tiền tố")); no.addWidget(self.edit("suffix","Hậu tố")); o.addWidget(self.name_options)
+        o.addWidget(label("Thư mục lưu thành phẩm  ·  MP4 (H.264)","fieldLabel"))
+        r=row(o); r.addWidget(self.edit("output","Chọn thư mục xuất video"),1); r.addWidget(self.button("Chọn",self.choose_output,"folder"))
+        o.addWidget(wrapped("Không ghi đè file đã tồn tại. Không thay đổi source gốc."))
+        lv.addWidget(out); lv.addStretch()
+        body.addWidget(self.scroll(left), 46)
+        right=QWidget(); rv=layout(right,spacing=9)
+        music,mu,mhead=self.card("5. Chọn Nhạc Nền","music")
+        self.use_music=self.check("Dùng nhạc nền","use_music"); mhead.addWidget(self.use_music)
+        r=row(mu,6)
+        r.addWidget(self.button("＋ Thêm file",self.add_music_files,role="primary"),1)
+        r.addWidget(self.button("Thêm thư mục",self.add_music_folder,"folder"),1)
+        r.addWidget(self.button("Bỏ chọn tất cả",self.remove_selected_music,tip="Bỏ các bài đã tích khỏi danh sách chọn, không xóa file gốc."),1)
+        drop=DropFrame(lambda p:self.drop_paths(p,"audio")); drop.setObjectName("drop"); drop.setMinimumHeight(90)
+        dl=layout(drop,margins=(6,7,6,7),spacing=3)
+        dl.addWidget(self.ico("upload",28),alignment=Qt.AlignmentFlag.AlignHCenter)
+        for text,role in [("Kéo thả file nhạc vào đây","dropTitle"),("Hoặc nhấn Thêm file / Thêm thư mục","muted"),("MP3, WAV, FLAC, M4A, AAC…","muted")]:
+            l=label(text,role); l.setAlignment(Qt.AlignmentFlag.AlignCenter); dl.addWidget(l)
+        mu.addWidget(drop)
+        r=row(mu); self.search=QLineEdit(); self.search.setPlaceholderText("Tìm kiếm tên bài nhạc…"); self.search.textChanged.connect(self.draw_tracks)
+        r.addWidget(self.search,1); self.music_status=label("Đã chọn: 0 / 0","muted"); r.addWidget(self.music_status)
+        self.music_tree=self.table(["✓","Tên file nhạc","Thời lượng","Nghe"],[42,0,88,58],lambda p:self.drop_paths(p,"audio"))
+        self.music_tree.setMinimumHeight(100); self.music_tree.itemChanged.connect(self.track_changed); self.music_tree.cellDoubleClicked.connect(self.preview_track)
+        self.music_tree.cellClicked.connect(lambda r,c:self.preview_track(r,c) if c==3 else None)
+        mu.addWidget(self.music_tree,1)
+        r=row(mu,4)
+        r.addWidget(self.button("Chọn tất cả",lambda:self.select_all(True),role="small")); r.addWidget(self.button("Bỏ chọn (lọc)",lambda:self.select_all(False),role="small"))
+        r.addWidget(self.button("Quét lại",self.refresh_music,role="small")); r.addStretch(); r.addWidget(self.button("Xóa danh sách",self.clear_music,role="small"))
+        rv.addWidget(music,1)
+        audio,au,ah=self.card("Tùy chọn âm thanh","music")
+        self.audio_toggle=self.button("Mở tùy chọn",self.toggle_audio,role="small"); ah.addWidget(self.audio_toggle)
+        self.audio_body=QWidget(); a=layout(self.audio_body,spacing=5)
+        r=row(a); r.addWidget(label("Nhạc ngắn hơn video")); r.addWidget(self.combo("short_music",[("Loop","Lặp nhạc"),("Silence","Im lặng phần dư")]),1)
+        r=row(a); r.addWidget(label("Âm lượng nhạc %")); r.addWidget(self.spin("music_volume",0,200))
+        r.addWidget(label("Source %")); r.addWidget(self.spin("source_volume",0,200))
+        au.addWidget(self.audio_body); self.audio_body.hide(); rv.addWidget(audio)
+        summary=QFrame(); summary.setObjectName("summaryCard"); sh=layout(summary,True,(15,12,15,12),12)
+        for kind,title,attr in [("film","Tổng số video sẽ xuất","summary_count"),("clock","Tổng thời lượng đầu ra","summary_time")]:
+            sh.addWidget(self.ico(kind,28)); col=QWidget(); cl=layout(col,spacing=2)
+            cl.addWidget(label(title,"muted")); value=label("0" if kind=="film" else "00:00:00","stat"); setattr(self,attr,value); cl.addWidget(value)
+            sh.addWidget(col,1)
+        rv.addWidget(summary)
+        self.preview_btn=self.button("Xem trước / lập hàng đợi",lambda:self.prepare(False),"queue")
+        self.start_btn=self.button("BẮT ĐẦU XUẤT VIDEO",lambda:self.prepare(True),"play","hero")
+        self.start_btn.setMinimumHeight(53); rv.addWidget(self.start_btn); rv.addWidget(self.preview_btn)
+        body.addWidget(right,54)
+    def toggle_audio(self):
+        visible=self.audio_body.isHidden(); self.audio_body.setVisible(visible); self.audio_toggle.setText("Thu gọn" if visible else "Mở tùy chọn")
+    def new_page(self,title,kind,subtitle):
+        page=QWidget(); self.pages.addWidget(page); lay=layout(page,margins=(14,14,14,14),spacing=10)
+        card,cl,_=self.card(title,kind,subtitle); lay.addWidget(card,1)
+        return cl
+    def build_queue(self):
+        p=self.new_page("Hàng đợi xuất video","queue","Kiểm tra kế hoạch, theo dõi tiến độ và nhật ký xử lý.")
+        self.queue_tree=self.table(["Tên thành phẩm","Thời lượng","Source","Tiến độ","Trạng thái"],[0,96,65,86,155]); p.addWidget(self.queue_tree,2)
+        self.progress=QProgressBar(); self.progress.setRange(0,100); p.addWidget(self.progress)
+        self.qstatus=wrapped("Chưa có hàng đợi"); p.addWidget(self.qstatus)
+        r=row(p); r.addWidget(self.button("Chạy hàng đợi",self.start_queue,"play","primary")); r.addWidget(self.button("Tạm dừng / Tiếp tục",self.toggle_pause))
+        r.addWidget(self.button("Dừng",self.stop)); r.addWidget(self.button("Mở output",lambda:self.open_path(self.cfg["output"]),"folder"))
+        r.addStretch(); r.addWidget(self.button("Lưu nhật ký",self.export_log))
+        self.logbox=QPlainTextEdit(); self.logbox.setReadOnly(True); p.addWidget(self.logbox,1)
+    def build_history(self):
+        p=self.new_page("Lịch sử xuất video","history","Lịch sử lưu cục bộ; xóa lịch sử không xóa video.")
+        self.hist_tree=self.table(["Thời gian","Video","Thời lượng","Phương thức"],[166,0,95,130]); p.addWidget(self.hist_tree,1)
+        r=row(p); r.addWidget(self.button("Mở video đã chọn",self.open_history,"play")); r.addWidget(self.button("Xóa lịch sử",self.clear_history)); r.addStretch()
+        self.draw_history()
+    def build_settings(self):
+        p=self.new_page("Cài đặt chung","settings","Cá nhân hóa giao diện và quản lý dữ liệu.")
+        r=row(p); r.addWidget(label("Giao diện")); r.addWidget(self.combo("theme",[("Dark","Tối · Neon"),("Light","Sáng"),("System","Theo hệ thống")]),1)
+        r.addWidget(label("Màu chủ đạo")); r.addWidget(self.combo("accent",[("Purple","Tím neon"),("Blue","Xanh dương"),("Teal","Xanh ngọc"),("Orange","Cam"),("Pink","Hồng"),("Slate","Xám")]),1)
+        for text,key in [("Tự động lưu cấu hình gần nhất","autosave"),("Khôi phục danh sách nhạc khi mở app","restore_music"),("Lưu lịch sử xuất video","save_history"),("Lưu số lượt sử dụng source (Random Smart)","save_usage"),("Thông báo khi hoàn thành batch","notify"),("Cache source đã chuẩn hóa để tăng tốc lần sau","cache")]:
+            p.addWidget(self.check(text,key))
+        p.addWidget(wrapped("Xử lý tuần tự một video/lần. Cache có thể chiếm nhiều dung lượng; chỉ xóa khi không render."))
+        r=row(p); r.addWidget(self.button("Lưu ngay",lambda:self.save(True),role="primary")); r.addWidget(self.button("Xuất cấu hình",self.export_config)); r.addWidget(self.button("Nhập cấu hình",self.import_config)); r.addWidget(self.button("Mặc định",self.reset)); r.addStretch()
+        r=row(p); r.addWidget(self.button("Mở thư mục data",lambda:self.open_path(self.data),"folder")); r.addWidget(self.button("Xóa cache",self.clear_cache)); r.addWidget(self.button("Xóa thống kê source",self.clear_usage)); r.addStretch(); p.addStretch()
+    def build_presets(self):
+        p=self.new_page("Preset","shuffle","Lưu cấu hình riêng theo kênh: source, nhạc, thông số và thư mục xuất.")
+        self.preset_tree=self.table(["Tên preset","Source","Output"],[155,0,260]); p.addWidget(self.preset_tree,1)
+        r=row(p); r.addWidget(self.button("Lưu preset mới",self.save_preset,role="primary")); r.addWidget(self.button("Áp dụng",self.apply_preset)); r.addWidget(self.button("Xóa preset",self.delete_preset)); r.addStretch()
+        self.draw_presets()
+    def build_about(self):
+        p=self.new_page("Random Video Mixer  •  v"+e.VERSION,"logo","Công cụ ghép video ngẫu nhiên và xuất hàng loạt theo nhạc.")
+        for text in ["Windows 10 / 11  •  Python + Qt + FFmpeg","Video engine: H.264 / MP4  •  FFprobe kiểm tra source","Thêm source → Chọn nhạc → Chọn thời lượng → Chọn output → Bắt đầu xuất.","Fast Mix yêu cầu source tương thích; Auto chọn GPU hoặc CPU khi cần.","Quyền riêng tư: Xử lý hoàn toàn cục bộ. Không tải file lên máy chủ.","Thư viện: Python, PySide6 / Qt, FFmpeg. Xem README và THIRD_PARTY_NOTICES."]:
+            p.addWidget(wrapped(text,"bodyText"))
+        r=row(p); r.addWidget(self.button("Kiểm tra FFmpeg / GPU",self.check_system,role="primary")); r.addWidget(self.button("Mở hướng dẫn",lambda:self.open_path(e.BASE/"README.md"))); r.addWidget(self.button("Mở thư mục data",lambda:self.open_path(self.data),"folder")); r.addStretch()
+        self.system_status=wrapped("Chưa kiểm tra hệ thống."); p.addWidget(self.system_status); p.addStretch()
     def theme(self):
-        mode=self.v["theme"].get()
-        light=mode=="Light"
+        mode=self.cfg["theme"]; light=mode=="Light"
         if mode=="System" and os.name=="nt":
             try:
                 import winreg
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
-                    light=bool(winreg.QueryValueEx(k,"AppsUseLightTheme")[0])
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+                    light=bool(winreg.QueryValueEx(key,"AppsUseLightTheme")[0])
             except OSError: pass
-        self.bg="#edf0f5" if light else "#10131b"; self.panel_bg="#ffffff" if light else "#1a1f2c"
-        self.fg="#202735" if light else "#eef1f8"; self.muted="#59677d" if light else "#aab5ca"
-        self.field_bg="#f4f6fa" if light else "#222a3b"; self.accent=ACCENTS.get(self.v["accent"].get(),"#8064ef")
-        s=self.style; self.root.configure(bg=self.bg)
-        s.configure(".",background=self.bg,foreground=self.fg,font=("Segoe UI",10),borderwidth=0)
-        s.configure("TFrame",background=self.bg); s.configure("Panel.TFrame",background=self.panel_bg)
-        s.configure("TLabel",background=self.bg,foreground=self.fg)
-        s.configure("Panel.TLabel",background=self.panel_bg,foreground=self.fg)
-        s.configure("Muted.TLabel",background=self.panel_bg,foreground=self.muted,font=("Segoe UI",9))
-        s.configure("Title.TLabel",background=self.bg,foreground=self.fg,font=("Segoe UI",24,"bold"))
-        s.configure("Section.TLabel",background=self.panel_bg,foreground=self.fg,font=("Segoe UI",13,"bold"))
-        s.configure("TButton",background=self.field_bg,foreground=self.fg,padding=(11,7))
-        s.map("TButton",background=[("active",self.accent),("disabled",self.panel_bg)],foreground=[("active","white"),("disabled",self.muted)])
-        s.configure("Accent.TButton",background=self.accent,foreground="white",font=("Segoe UI",11,"bold"),padding=10)
-        s.map("Accent.TButton",background=[("active",self.accent),("disabled",self.field_bg)],foreground=[("disabled",self.muted)])
-        s.configure("TCheckbutton",background=self.panel_bg,foreground=self.fg)
-        s.map("TCheckbutton",background=[("active",self.panel_bg)])
-        s.configure("TEntry",fieldbackground=self.field_bg,foreground=self.fg,insertcolor=self.fg,padding=5)
-        s.configure("TCombobox",fieldbackground=self.field_bg,foreground=self.fg,arrowcolor=self.fg,padding=5)
-        s.map("TCombobox",fieldbackground=[("readonly",self.field_bg)],foreground=[("readonly",self.fg)])
-        self.root.option_add("*TCombobox*Listbox.background",self.field_bg)
-        self.root.option_add("*TCombobox*Listbox.foreground",self.fg)
-        s.configure("Treeview",background=self.field_bg,fieldbackground=self.field_bg,foreground=self.fg,rowheight=29)
-        s.configure("Treeview.Heading",background=self.panel_bg,foreground=self.fg,font=("Segoe UI",9,"bold"),padding=6)
-        s.map("Treeview",background=[("selected",self.accent)],foreground=[("selected","white")])
-        s.configure("TNotebook",background=self.bg,borderwidth=0)
-        s.configure("TNotebook.Tab",background=self.panel_bg,foreground=self.muted,padding=(17,10))
-        s.map("TNotebook.Tab",background=[("selected",self.accent)],foreground=[("selected","white")])
-        s.configure("Horizontal.TProgressbar",background=self.accent,troughcolor=self.field_bg,thickness=9)
-        if hasattr(self,"logbox"): self.logbox.configure(bg=self.field_bg,fg=self.fg,insertbackground=self.fg)
-        if hasattr(self,"scroll_canvas"): self.scroll_canvas.configure(bg=self.bg)
-
+        elif mode=="System":
+            light=QApplication.styleHints().colorScheme()==Qt.ColorScheme.Light
+        a=ACCENTS.get(self.cfg["accent"],ACCENTS["Purple"])
+        dark_accent=QColor(a).darker(145).name()
+        if light:
+            bg="#eff1f8"; panel="#ffffff"; field="#f6f7fb"; alt="#f0f2f9"; border="#d4d7e7"; fg="#202438"; muted="#626982"; header="#f7f7fe"; sidebar="#e7e7f5"; selected="#e0d6ff"; navbg="#ede6ff"; hover="#f1edfc"
+        else:
+            bg="#10111e"; panel="#1a1c2e"; field="#151725"; alt="#1a1d2f"; border="#333650"; fg="#f4f3fd"; muted="#a7acc8"; header="#1d1f34"; sidebar="#181a2d"; selected="#392966"; navbg="#30234f"; hover="#252842"
+        self._accent=a
+        self._selected_color=selected
+        # Paint compact, antialiased indicators rather than native Windows borders.
+        def art(kind):
+            path=Path(self.style_files.name)/(kind+"-"+a[1:]+("L" if light else "D")+".png")
+            if not path.exists():
+                size=18 if kind.startswith(("check","radio")) else 12
+                pm=QPixmap(size*2,size*2); pm.fill(Qt.GlobalColor.transparent)
+                painter=QPainter(pm); painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.scale(2,2)
+                if kind.startswith(("check","radio")):
+                    on=kind.endswith("On")
+                    painter.setPen(QPen(QColor(a if on else muted),1.25))
+                    painter.setBrush(QColor(a if on else field))
+                    if kind.startswith("radio"):
+                        painter.drawEllipse(2,2,14,14)
+                        if on:
+                            painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(QColor("#ffffff")); painter.drawEllipse(6,6,6,6)
+                    else:
+                        painter.drawRoundedRect(2,2,14,14,3,3)
+                        if on:
+                            painter.setPen(QPen(QColor("#ffffff"),1.7,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin))
+                            painter.drawPolyline(QPolygonF([QPointF(5,9),QPointF(8,12),QPointF(13,6)]))
+                else:
+                    painter.setPen(QPen(QColor(muted),1.6,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin))
+                    points=[QPointF(3,8),QPointF(6,4),QPointF(9,8)] if kind=="up" else [QPointF(3,4),QPointF(6,8),QPointF(9,4)]
+                    painter.drawPolyline(QPolygonF(points))
+                painter.end()
+                pm.save(str(path))
+            return path.as_posix()
+        check_off,check_on,radio_off,radio_on,down,up=(art(x) for x in ("checkOff","checkOn","radioOff","radioOn","down","up"))
+        pal=QPalette()
+        for role,c in [(QPalette.ColorRole.Window,bg),(QPalette.ColorRole.WindowText,fg),(QPalette.ColorRole.Base,field),(QPalette.ColorRole.AlternateBase,alt),(QPalette.ColorRole.Text,fg),(QPalette.ColorRole.Button,field),(QPalette.ColorRole.ButtonText,fg),(QPalette.ColorRole.Highlight,a),(QPalette.ColorRole.HighlightedText,"#ffffff"),(QPalette.ColorRole.PlaceholderText,muted)]:
+            pal.setColor(role,QColor(c))
+        QApplication.instance().setPalette(pal)
+        self.setStyleSheet(f"""
+            QWidget {{ color:{fg}; font-family:'Segoe UI','DejaVu Sans'; font-size:13px; }}
+            QMainWindow, QWidget#root, QStackedWidget, QScrollArea {{ background:{bg}; }}
+            QLabel {{ background:transparent; }}
+            QLabel#brand {{ font-size:23px; font-weight:700; }}
+            QLabel#version, QLabel#muted {{ color:{muted}; font-size:11px; }}
+            QLabel#fieldLabel {{ color:{muted}; font-size:12px; }}
+            QLabel#section {{ font-size:15px; font-weight:700; }}
+            QLabel#dropTitle {{ font-size:14px; font-weight:600; }}
+            QLabel#stat {{ font-size:26px; font-weight:700; color:{a}; }}
+            QLabel#bodyText {{ font-size:14px; padding:5px 0; }}
+            QFrame#top {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {header},stop:1 {panel}); border-bottom:1px solid {border}; }}
+            QFrame#sidebar {{ background:qlineargradient(x1:0,y1:0,x2:0.2,y2:1,stop:0 {sidebar},stop:0.85 {sidebar},stop:1 {navbg}); border-right:1px solid {border}; }}
+            QFrame#card, QFrame#summaryCard {{ background:{panel}; border:1px solid {border}; border-radius:10px; }}
+            QFrame#drop {{ background:{field}; border:1px dashed {a}; border-radius:8px; }}
+            QPushButton {{ background:{field}; border:1px solid {border}; border-radius:6px; padding:5px 9px; min-height:19px; }}
+            QPushButton:hover {{ background:{hover}; border-color:{a}; }}
+            QPushButton:pressed {{ background:{navbg}; }}
+            QPushButton:disabled {{ color:{muted}; background:{alt}; border-color:{border}; }}
+            QPushButton#nav {{ background:transparent; text-align:left; border:1px solid transparent; border-radius:7px; padding:9px 10px; }}
+            QPushButton#nav:hover {{ background:{hover}; }}
+            QPushButton#nav:checked {{ background:{navbg}; border-left:3px solid {a}; font-weight:600; }}
+            QPushButton#small {{ font-size:11px; padding:3px 7px; min-height:17px; }}
+            QPushButton#primary, QPushButton#hero {{ color:white; font-weight:600; border:1px solid {a}; background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 {a},stop:1 {dark_accent}); }}
+            QPushButton#primary:hover, QPushButton#hero:hover {{ background:{a}; }}
+            QPushButton#hero {{ font-size:17px; border-radius:9px; min-height:42px; }}
+            QPushButton#hero:disabled, QPushButton#primary:disabled {{ color:{muted}; background:{field}; border-color:{border}; }}
+            QLineEdit,QComboBox,QSpinBox,QPlainTextEdit {{ background:{field}; border:1px solid {border}; border-radius:5px; padding:4px 7px; min-height:19px; selection-background-color:{a}; }}
+            QLineEdit:focus,QComboBox:focus,QSpinBox:focus {{ border-color:{a}; }}
+            QComboBox::drop-down {{ border:0; width:22px; }}
+            QComboBox::down-arrow {{ image:url("{down}"); width:12px; height:12px; }}
+            QSpinBox::up-button,QSpinBox::down-button {{ border:0; width:16px; background:transparent; }}
+            QSpinBox::up-arrow {{ image:url("{up}"); width:10px; height:10px; }}
+            QSpinBox::down-arrow {{ image:url("{down}"); width:10px; height:10px; }}
+            QComboBox QAbstractItemView {{ background:{panel}; color:{fg}; selection-background-color:{navbg}; border:1px solid {border}; padding:3px; }}
+            QCheckBox,QRadioButton {{ spacing:7px; padding:1px 0; }}
+            QCheckBox::indicator,QRadioButton::indicator,QTableWidget::indicator {{ width:18px; height:18px; }}
+            QCheckBox::indicator:unchecked,QTableWidget::indicator:unchecked {{ image:url("{check_off}"); }}
+            QCheckBox::indicator:checked,QTableWidget::indicator:checked {{ image:url("{check_on}"); }}
+            QRadioButton::indicator:unchecked {{ image:url("{radio_off}"); }}
+            QRadioButton::indicator:checked {{ image:url("{radio_on}"); }}
+            QCheckBox:disabled,QRadioButton:disabled,QSpinBox:disabled,QLineEdit:disabled {{ color:{muted}; }}
+            QTableWidget {{ background:{field}; alternate-background-color:{alt}; border:1px solid {border}; border-radius:6px; selection-background-color:{selected}; selection-color:{fg}; outline:none; }}
+            QTableWidget::item {{ padding:3px 5px; }}
+            QHeaderView::section {{ background:{header}; color:{muted}; border:0; border-bottom:1px solid {border}; padding:6px 5px; font-size:11px; font-weight:600; }}
+            QScrollBar:vertical {{ width:7px; background:transparent; margin:2px 0; }}
+            QScrollBar:horizontal {{ height:7px; background:transparent; }}
+            QScrollBar::handle {{ background:{border}; border-radius:3px; min-height:25px; min-width:25px; }}
+            QScrollBar::handle:hover {{ background:{a}; }}
+            QScrollBar::add-line,QScrollBar::sub-line {{ width:0; height:0; }}
+            QScrollBar::add-page,QScrollBar::sub-page {{ background:transparent; }}
+            QProgressBar {{ background:{field}; border:1px solid {border}; border-radius:5px; text-align:center; min-height:19px; }}
+            QProgressBar::chunk {{ background:{a}; border-radius:4px; }}
+        """)
+        # Widgets without explicit backgrounds inherit the surrounding card naturally.
+        for w,k,size in self.icon_widgets:
+            ic=icon(k,"#ffffff" if isinstance(w,QPushButton) and w.objectName() in ("hero","primary") else a,size)
+            if isinstance(w,QPushButton): w.setIcon(ic)
+            else: w.setPixmap(ic.pixmap(QSize(size,size)))
+        self.setWindowIcon(icon("logo",a,32))
+        if hasattr(self,"music_tree"): self.draw_tracks()
+    def cycle_theme(self):
+        choices=["Dark","Light","System"]; i=choices.index(self.cfg["theme"]) if self.cfg["theme"] in choices else 0
+        c=self.controls["theme"]; c.setCurrentIndex(c.findData(choices[(i+1)%3]))
+    def changed(self,key,value):
+        self.cfg[key]=value
+        if self.loading: return
+        if key in ("theme","accent"): self.theme()
+        if key=="autosave": self.save(True)
+        if key=="recursive": self.refresh_source(); self.refresh_music()
+        self.update_dynamic(); self.save_timer.start(350)
+    def update_dynamic(self):
+        self.method_hint.setText(METHODS.get(self.cfg["method"],""))
+        self.random_hint.setText(RANDOM.get(self.cfg["random_mode"],""))
+        self.name_options.setVisible(self.cfg["naming"] in ("Prefix","Suffix","Both"))
+        self.controls["prefix"].setVisible(self.cfg["naming"] in ("Prefix","Both"))
+        self.controls["suffix"].setVisible(self.cfg["naming"] in ("Suffix","Both"))
+        self.music_radio.setEnabled(bool(self.cfg["use_music"]))
+        if not self.cfg["use_music"] and self.cfg["duration_mode"]=="music": self.custom_radio.setChecked(True)
+        for w in self.time_spins: w.setEnabled(self.cfg["duration_mode"]=="custom")
+        self.controls["source_volume"].setEnabled(not self.cfg["mute"])
+        self.update_summary()
     def current(self):
-        return {**e.DEFAULTS,**{k:v.get() for k,v in self.v.items()},"source":self.source[:],"music":self.music[:],"selected":sorted(self.selected),"geometry":self.root.geometry()}
+        g=self.geometry()
+        return {**self.cfg,"source":self.source[:],"music":self.music[:],"selected":sorted(self.selected),"geometry":f"{g.width()}x{g.height()}{g.x():+d}{g.y():+d}"}
     def save(self,force=False):
-        self.save_after=None
-        if force or self.v["autosave"].get():
+        if force or self.cfg["autosave"]:
             e.save_json(self.statefile,self.current())
-    def changed(self,k):
-        if k in ("theme","accent"): self.theme()
-        if k=="autosave": self.save(True)
-        if k=="method" and hasattr(self,"method_hint"): self.method_hint.configure(text=METHODS.get(self.v[k].get(),""))
-        if k=="random_mode" and hasattr(self,"random_hint"): self.random_hint.configure(text=RANDOM.get(self.v[k].get(),""))
-        if k=="recursive" and hasattr(self,"source_info"): self.refresh_source(); self.refresh_music()
-        if k in ("use_music","duration_mode","count","hours","minutes","seconds") and hasattr(self,"summary"): self.update_summary()
-        if self.save_after: self.root.after_cancel(self.save_after)
-        self.save_after=self.root.after(350,self.save)
-    def panel(self,parent,title,subtitle=None):
-        box=ttk.Frame(parent,style="Panel.TFrame",padding=14)
-        ttk.Label(box,text=title,style="Section.TLabel").pack(anchor="w",pady=(0,4))
-        if subtitle: ttk.Label(box,text=subtitle,style="Muted.TLabel",wraplength=520).pack(anchor="w",pady=(0,8))
-        return box
-    def label(self,p,text,muted=False):
-        return ttk.Label(p,text=text,style="Muted.TLabel" if muted else "Panel.TLabel")
-    def field(self,p,key,values=None):
-        if values is None: return ttk.Entry(p,textvariable=self.v[key])
-        return ttk.Combobox(p,textvariable=self.v[key],values=values,state="readonly")
-    def row(self,p,title,key,values=None):
-        row=ttk.Frame(p,style="Panel.TFrame"); row.pack(fill="x",pady=3)
-        self.label(row,title).pack(side="left")
-        w=self.field(row,key,values); w.pack(side="right",fill="x",expand=True,padx=(12,0))
-        return w
-    def check(self,p,title,key):
-        b=ttk.Checkbutton(p,text=title,variable=self.v[key]); b.pack(anchor="w",pady=2); return b
-    def buttons(self,p,items):
-        row=ttk.Frame(p,style="Panel.TFrame"); row.pack(fill="x",pady=5)
-        for title,func in items: ttk.Button(row,text=title,command=func).pack(side="left",padx=(0,5))
-        return row
-    def tree(self,p,cols,widths,height=7):
-        wrap=ttk.Frame(p,style="Panel.TFrame"); wrap.pack(fill="both",expand=True,pady=5)
-        t=ttk.Treeview(wrap,columns=cols,show="headings",height=height,selectmode="extended")
-        for c,w in zip(cols,widths): t.heading(c,text=c); t.column(c,width=w,minwidth=55,stretch=True)
-        sc=ttk.Scrollbar(wrap,orient="vertical",command=t.yview); t.configure(yscrollcommand=sc.set)
-        t.pack(side="left",fill="both",expand=True); sc.pack(side="right",fill="y"); return t
-
-    def build(self):
-        base=ttk.Frame(self.root,padding=16); base.pack(fill="both",expand=True)
-        top=ttk.Frame(base); top.pack(fill="x",pady=(0,12))
-        ttk.Label(top,text="Random Video Mixer",style="Title.TLabel").pack(side="left")
-        ttk.Label(top,text="WINDOWS DESKTOP  /  v"+e.VERSION,foreground=self.muted).pack(side="right")
-        self.tabs=ttk.Notebook(base); self.tabs.pack(fill="both",expand=True)
-        self.create=ttk.Frame(self.tabs,padding=8); self.queue_tab=ttk.Frame(self.tabs,padding=10)
-        self.hist_tab=ttk.Frame(self.tabs,padding=10); self.preset_tab=ttk.Frame(self.tabs,padding=10)
-        self.settings_tab=ttk.Frame(self.tabs,padding=10); self.about_tab=ttk.Frame(self.tabs,padding=10)
-        for page,title in [(self.create,"Tạo video"),(self.queue_tab,"Hàng đợi"),(self.hist_tab,"Lịch sử"),(self.preset_tab,"Preset"),(self.settings_tab,"Cài đặt"),(self.about_tab,"Giới thiệu")]: self.tabs.add(page,text=title)
-        footer=ttk.Frame(self.create); footer.pack(side="bottom",fill="x",pady=(8,0))
-        self.summary=ttk.Label(footer,text="Chọn source và nhạc để bắt đầu"); self.summary.pack(side="left")
-        self.preview_btn=ttk.Button(footer,text="Xem trước / lập hàng đợi",command=lambda:self.prepare(False)); self.preview_btn.pack(side="right",padx=6)
-        self.start_btn=ttk.Button(footer,text="Bắt đầu xuất",style="Accent.TButton",command=lambda:self.prepare(True)); self.start_btn.pack(side="right")
-        self.scroll_canvas=tk.Canvas(self.create,bg=self.bg,highlightthickness=0)
-        scroll=ttk.Scrollbar(self.create,orient="vertical",command=self.scroll_canvas.yview)
-        self.scroll_canvas.configure(yscrollcommand=scroll.set); scroll.pack(side="right",fill="y"); self.scroll_canvas.pack(side="left",fill="both",expand=True)
-        content=ttk.Frame(self.scroll_canvas); win=self.scroll_canvas.create_window((0,0),window=content,anchor="nw")
-        content.bind("<Configure>",lambda _:self.scroll_canvas.configure(scrollregion=self.scroll_canvas.bbox("all")))
-        self.scroll_canvas.bind("<Configure>",lambda ev:self.scroll_canvas.itemconfigure(win,width=ev.width))
-        def wheel(ev):
-            if self.tabs.select()==str(self.create) and not isinstance(ev.widget,ttk.Treeview): self.scroll_canvas.yview_scroll(-int(ev.delta/120),"units")
-        self.root.bind_all("<MouseWheel>",wheel)
-        content.columnconfigure(0,weight=5,uniform="cols"); content.columnconfigure(1,weight=4,uniform="cols")
-        left=ttk.Frame(content); left.grid(row=0,column=0,sticky="nsew",padx=(0,7))
-        right=ttk.Frame(content); right.grid(row=0,column=1,sticky="nsew",padx=(7,0))
-        src=self.panel(left,"Nguồn video","Thêm thư mục hoặc từng clip. Video nguồn luôn được giữ nguyên."); src.pack(fill="x",pady=(0,8))
-        self.buttons(src,[("+ File",self.add_source_files),("+ Thư mục",self.add_source_folder),("Xóa danh sách",self.clear_source)])
-        self.source_tree=self.tree(src,("Đường dẫn nguồn",),(400,),3)
-        self.source_info=self.label(src,"0 source",True); self.source_info.pack(anchor="w")
-        self.check(src,"Quét cả thư mục con","recursive")
-        music=self.panel(left,"Danh sách nhạc","Tích chọn đúng bài muốn dùng. Mỗi bài tạo một video riêng."); music.pack(fill="both",expand=True)
-        self.check(music,"Sử dụng nhạc nền","use_music")
-        self.buttons(music,[("+ File nhạc",self.add_music_files),("+ Thư mục",self.add_music_folder),("Xóa danh sách",self.clear_music)])
-        self.search=tk.StringVar(master=self.root); ttk.Entry(music,textvariable=self.search).pack(fill="x",pady=4)
-        self.search.trace_add("write",lambda *_:self.draw_tracks())
-        self.label(music,"Tìm theo tên bài hoặc đường dẫn",True).pack(anchor="w")
-        self.music_tree=self.tree(music,("Chọn","Tên bài","Thời lượng"),(52,300,90),10)
-        self.music_tree.bind("<Button-1>",self.toggle_click); self.music_tree.bind("<space>",self.toggle_keyboard)
-        self.music_tree.bind("<Double-Button-1>",lambda ev:self.toggle_keyboard(ev) if self.music_tree.identify_column(ev.x)!="#1" else None)
-        self.buttons(music,[("Chọn tất cả (lọc)",lambda:self.select_all(True)),("Bỏ chọn (lọc)",lambda:self.select_all(False)),("Bỏ chọn toàn bộ",self.deselect_all),("Quét lại",self.refresh_music)])
-        self.music_status=self.label(music,"0 bài",True); self.music_status.pack(anchor="w",pady=4)
-        timing=self.panel(right,"Thời lượng & xáo trộn"); timing.pack(fill="x",pady=(0,8))
-        self.row(timing,"Thời lượng","duration_mode",["music","custom"])
-        self.label(timing,"music = Theo nhạc · custom = Tùy chỉnh",True).pack(anchor="w")
-        line=ttk.Frame(timing,style="Panel.TFrame"); line.pack(fill="x",pady=4)
-        for title,key in [("Giờ","hours"),("Phút","minutes"),("Giây","seconds")]:
-            col=ttk.Frame(line,style="Panel.TFrame"); col.pack(side="left",fill="x",expand=True,padx=(0,4))
-            self.label(col,title,True).pack(anchor="w"); self.field(col,key).pack(fill="x")
-        self.row(timing,"Số phiên bản / bài","count")
-        self.row(timing,"Chế độ random","random_mode",list(RANDOM))
-        self.random_hint=self.label(timing,RANDOM.get(self.v["random_mode"].get(),""),True); self.random_hint.configure(wraplength=430); self.random_hint.pack(anchor="w")
-        self.check(timing,"Lặp khi dùng hết kho source","repeat")
-        self.check(timing,"Tắt âm thanh gốc của video","mute")
-        self.row(timing,"Nhạc ngắn hơn video","short_music",["Loop","Silence"])
-        self.label(timing,"Loop = Lặp nhạc · Silence = Im lặng phần dư",True).pack(anchor="w")
-        self.row(timing,"Âm lượng nhạc (%)","music_volume")
-        self.row(timing,"Âm lượng source (%)","source_volume")
-        out=self.panel(right,"Xuất video","MP4 · H.264 · Ghép nối trực tiếp, không chuyển cảnh."); out.pack(fill="x")
-        self.row(out,"Độ phân giải","resolution",["Original","720p","1080p","1440p","2160p"])
-        self.row(out,"FPS","fps",["Original","24","25","30","50","60"])
-        self.row(out,"Phương thức xử lý","method",list(METHODS))
-        self.method_hint=self.label(out,METHODS.get(self.v["method"].get(),""),True); self.method_hint.configure(wraplength=430); self.method_hint.pack(anchor="w",pady=(2,5))
-        self.row(out,"Đặt tên","naming",["Original","Prefix","Suffix","Both","Number"])
-        hint=self.label(out,"Original = Tên nhạc · Prefix/Suffix = Tiền/Hậu tố · Number = Đánh số",True); hint.configure(wraplength=430); hint.pack(anchor="w")
-        self.row(out,"Tiền tố","prefix"); self.row(out,"Hậu tố","suffix")
-        self.label(out,"Thư mục thành phẩm").pack(anchor="w",pady=(4,0))
-        l=ttk.Frame(out,style="Panel.TFrame"); l.pack(fill="x")
-        self.field(l,"output").pack(side="left",fill="x",expand=True); ttk.Button(l,text="Chọn",command=self.choose_output).pack(side="right",padx=(5,0))
-        self.label(out,"Tự thêm số nếu trùng tên; không ghi đè file cũ.",True).pack(anchor="w",pady=(5,0))
-        self.build_queue(); self.build_history(); self.build_presets(); self.build_settings(); self.build_about()
-        if hasattr(self.root,"drop_target_register"):
-            from tkinterdnd2 import DND_FILES
-            for tree,kind in ((self.source_tree,"video"),(self.music_tree,"audio")):
-                tree.drop_target_register(DND_FILES); tree.dnd_bind("<<Drop>>",lambda ev,k=kind:self.drop_paths(ev,k))
-    def drop_paths(self,event,kind):
-        paths=[p for p in self.root.tk.splitlist(event.data) if Path(p).is_dir() or Path(p).suffix.lower() in (e.VIDEO_EXT if kind=="video" else e.AUDIO_EXT)]
-        if kind=="video": self.add_paths(self.source,paths); self.refresh_source()
-        else: self.add_paths(self.music,paths); self.refresh_music(True)
+    def warn(self,title,text): QMessageBox.warning(self,title,str(text))
+    def info(self,title,text): QMessageBox.information(self,title,str(text))
+    def confirm(self,title,text): return QMessageBox.question(self,title,text)==QMessageBox.StandardButton.Yes
+    def open_path(self,path):
+        if not path or not Path(path).exists(): self.warn("Không tìm thấy",path or "Chưa chọn đường dẫn"); return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).resolve())))
     def choose_output(self):
-        p=filedialog.askdirectory(initialdir=self.v["output"].get() or None)
-        if p: self.v["output"].set(p)
+        p=QFileDialog.getExistingDirectory(self,"Chọn thư mục xuất",self.cfg["output"])
+        if p: self.controls["output"].setText(p)
     def add_paths(self,target,paths):
         for p in paths:
             if p not in target: target.append(p)
         self.save()
-    def add_source_files(self):
-        self.add_paths(self.source,filedialog.askopenfilenames(filetypes=[("Video"," ".join("*"+x for x in sorted(e.VIDEO_EXT))),("All","*.*")])); self.refresh_source(); self.save()
+    def file_dialog(self,kind):
+        exts=e.VIDEO_EXT if kind=="video" else e.AUDIO_EXT
+        return QFileDialog.getOpenFileNames(self,"Chọn file "+kind,"","Media ("+" ".join("*"+x for x in sorted(exts))+");;Tất cả (*)")[0]
+    def drop_paths(self,paths,kind):
+        exts=e.VIDEO_EXT if kind=="video" else e.AUDIO_EXT
+        paths=[p for p in paths if Path(p).is_dir() or Path(p).suffix.lower() in exts]
+        if kind=="video": self.add_paths(self.source,paths); self.refresh_source()
+        else: self.add_paths(self.music,paths); self.refresh_music(True)
+    def add_source_files(self): self.drop_paths(self.file_dialog("video"),"video")
     def add_source_folder(self):
-        p=filedialog.askdirectory()
-        if p: self.add_paths(self.source,[p]); self.refresh_source(); self.save()
-    def clear_source(self):
-        self.source=[]; self.refresh_source(); self.save()
+        p=QFileDialog.getExistingDirectory(self,"Chọn thư mục video")
+        if p: self.drop_paths([p],"video")
+    def remove_source(self):
+        selected={r.row() for r in self.source_tree.selectionModel().selectedRows()}
+        if selected: self.source=[p for i,p in enumerate(self.source) if i not in selected]
+        elif self.source and self.confirm("Xóa danh sách","Xóa tất cả đường dẫn source khỏi danh sách?"): self.source=[]
+        self.refresh_source(); self.save()
     def refresh_source(self):
-        self.source_tree.delete(*self.source_tree.get_children())
-        for p in self.source: self.source_tree.insert("","end",values=(p+(" [Không tồn tại]" if not Path(p).exists() else ""),))
-        self.source_info.configure(text=f"{len(self.source)} đường dẫn nguồn · kiểm tra clip khi lập hàng đợi")
+        self.source_tree.setRowCount(0)
+        for p in self.source: self.append(self.source_tree,[p+(" [Không tồn tại]" if not Path(p).exists() else "")])
+        self.source_info.setText(f"{len(self.source)} đường dẫn  •  Kéo thả source")
+        self.source_scan_id+=1; token=self.source_scan_id
+        paths=self.source[:]; recursive=self.cfg["recursive"]; output=self.cfg["output"]
+        if not paths: return
+        def count():
+            try: self.events.put(("source_count",(token,len(e.scan(paths,e.VIDEO_EXT,recursive,output or None)))))
+            except Exception: pass
+        threading.Thread(target=count,daemon=True).start()
     def add_music_files(self):
-        paths=filedialog.askopenfilenames(filetypes=[("Music"," ".join("*"+x for x in sorted(e.AUDIO_EXT))),("All","*.*")])
-        if paths: self.add_paths(self.music,paths); self.refresh_music(True)
+        files=self.file_dialog("audio")
+        if files: self.drop_paths(files,"audio")
     def add_music_folder(self):
-        p=filedialog.askdirectory()
-        if p: self.add_paths(self.music,[p]); self.refresh_music(True)
+        p=QFileDialog.getExistingDirectory(self,"Chọn thư mục nhạc")
+        if p: self.drop_paths([p],"audio")
+    def remove_selected_music(self):
+        self.selected.clear(); self.draw_tracks(); self.save()
     def clear_music(self):
+        if self.music and not self.confirm("Xóa danh sách","Xóa danh sách nhạc khỏi ứng dụng? File gốc vẫn được giữ nguyên."): return
         self.music=[]; self.selected.clear(); self.tracks={}; self.music_errors={}; self.scan_id+=1; self.draw_tracks(); self.save()
     def refresh_music(self,auto_select=False):
-        self.scan_id+=1; token=self.scan_id
-        paths=self.music[:]; recursive=self.v["recursive"].get(); previous=set(self.tracks)
-        self.music_status.configure(text="Đang quét nhạc...")
+        self.scan_id+=1; token=self.scan_id; paths=self.music[:]; recursive=self.cfg["recursive"]; previous=set(self.tracks)
+        self.music_status.setText("Đang quét nhạc…")
         def worker():
             try:
-                files=e.scan(paths,e.AUDIO_EXT,recursive)
                 result={}; errors={}
-                for p in files:
+                for p in e.scan(paths,e.AUDIO_EXT,recursive):
                     try: result[str(p)]=e.probe(p,"audio")
                     except Exception as ex: errors[str(p)]=str(ex)
                 self.events.put(("music",(token,result,errors,auto_select,previous)))
             except Exception as ex: self.events.put(("music",(token,{},{"scan":str(ex)},False,previous)))
         threading.Thread(target=worker,daemon=True).start()
     def visible_tracks(self):
-        q=self.search.get().casefold()
-        return [p for p in self.tracks if q in p.casefold()]
-    def draw_tracks(self):
-        old=self.music_tree.yview(); self.music_tree.delete(*self.music_tree.get_children()); self.track_ids={}
-        for i,p in enumerate(self.visible_tracks()):
-            iid=str(i); self.track_ids[iid]=p
-            self.music_tree.insert("","end",iid=iid,values=("☑" if p in self.selected else "☐",Path(p).name,fmt(self.tracks[p].duration)))
-        if old: self.music_tree.yview_moveto(old[0])
-        self.music_status.configure(text=f"{len(self.selected & self.tracks.keys())}/{len(self.tracks)} bài đã chọn  ·  {len(self.music_errors)} lỗi / không đọc được")
-        self.update_summary()
-    def toggle_click(self,ev):
-        if self.music_tree.identify_column(ev.x)=="#1":
-            iid=self.music_tree.identify_row(ev.y)
-            if iid in self.track_ids: self.toggle([iid]); return "break"
-    def toggle_keyboard(self,ev):
-        self.toggle(self.music_tree.selection()); return "break"
-    def toggle(self,ids):
-        for iid in ids:
-            p=self.track_ids.get(iid)
-            if p: self.selected.symmetric_difference_update([p])
-        self.draw_tracks(); self.save()
+        q=self.search.text().casefold(); return [p for p in self.tracks if q in p.casefold()]
+    def draw_tracks(self,*_):
+        t=self.music_tree; scroll=t.verticalScrollBar().value(); t.blockSignals(True); t.setRowCount(0)
+        for p in self.visible_tracks():
+            r=self.append(t,["",Path(p).name,fmt(self.tracks[p].duration)[3:] if self.tracks[p].duration<3600 else fmt(self.tracks[p].duration),"▶"])
+            i=t.item(r,0); i.setFlags(Qt.ItemFlag.ItemIsEnabled|Qt.ItemFlag.ItemIsUserCheckable|Qt.ItemFlag.ItemIsSelectable); i.setData(USER,p)
+            i.setCheckState(CHECKED if p in self.selected else UNCHECKED)
+            t.item(r,1).setToolTip(p); t.item(r,1).setIcon(icon("music",self._accent,17))
+            for c in (2,3): t.item(r,c).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            t.item(r,3).setToolTip("Mở file nhạc bằng trình phát mặc định")
+            self.color_track(r,p in self.selected)
+        t.blockSignals(False); t.verticalScrollBar().setValue(scroll); self.update_summary()
+    def color_track(self,r,on):
+        for c in range(4):
+            item=self.music_tree.item(r,c)
+            if on:
+                item.setBackground(QColor(self._selected_color))
+            else: item.setBackground(Qt.GlobalColor.transparent)
+    def track_changed(self,item):
+        if item.column()!=0: return
+        p=item.data(USER)
+        if p:
+            if item.checkState()==CHECKED: self.selected.add(p)
+            else: self.selected.discard(p)
+            self.music_tree.blockSignals(True); self.color_track(item.row(),p in self.selected); self.music_tree.blockSignals(False)
+            self.update_summary(); self.save()
+    def preview_track(self,r,c):
+        item=self.music_tree.item(r,0)
+        if item and c!=0: self.open_path(item.data(USER))
     def select_all(self,on):
         visible=set(self.visible_tracks())
         if on: self.selected.update(visible)
         else: self.selected.difference_update(visible)
         self.draw_tracks(); self.save()
-    def deselect_all(self):
-        self.selected.clear(); self.draw_tracks(); self.save()
     def update_summary(self):
+        songs=[self.tracks[p] for p in self.selected if p in self.tracks]
+        self.music_status.setText(f"Đã chọn: {len(songs)} / {len(self.tracks)}"+(f"  ·  {len(self.music_errors)} lỗi" if self.music_errors else ""))
         try:
-            cfg=self.current(); n=max(1,int(cfg["count"]))
-            songs=[self.tracks[p] for p in self.selected if p in self.tracks]
-            count=len(songs)*n if cfg["use_music"] else n
-            seconds=sum(x.duration for x in songs)*n if cfg["use_music"] and cfg["duration_mode"]=="music" else e.duration_value(cfg)*count
-            self.summary.configure(text=f"{count} video dự kiến   ·   Tổng thời lượng {fmt(seconds)}")
-        except Exception: self.summary.configure(text="Kiểm tra thời lượng / số phiên bản")
-    def build_queue(self):
-        panel=self.panel(self.queue_tab,"Hàng đợi xuất video","Lập kế hoạch trước khi xử lý. Tạm dừng sau đoạn đang chạy; Dừng hủy tác vụ hiện tại."); panel.pack(fill="both",expand=True)
-        self.queue_tree=self.tree(panel,("Tên thành phẩm","Thời lượng","Source","Tiến độ","Trạng thái"),(300,95,75,85,220),9)
-        self.progress=ttk.Progressbar(panel,maximum=100); self.progress.pack(fill="x",pady=(6,3))
-        self.qstatus=self.label(panel,"Chưa có hàng đợi",True); self.qstatus.pack(anchor="w")
-        self.buttons(panel,[("Chạy hàng đợi",self.start_queue),("Tạm dừng / Tiếp tục",self.toggle_pause),("Dừng",self.stop),("Mở output",lambda:open_path(self.v["output"].get())),("Lưu nhật ký",self.export_log)])
-        self.logbox=tk.Text(panel,height=8,wrap="word",bg=self.field_bg,fg=self.fg,font=("Consolas",9),relief="flat")
-        self.logbox.pack(fill="both",expand=True)
-    def build_history(self):
-        p=self.panel(self.hist_tab,"Lịch sử xuất video","Lịch sử chỉ lưu cục bộ. Không xóa video khi xóa lịch sử."); p.pack(fill="both",expand=True)
-        self.hist_tree=self.tree(p,("Thời gian","Video","Thời lượng","Phương thức"),(155,410,95,130),15)
-        self.buttons(p,[("Mở video đã chọn",self.open_history),("Xóa lịch sử",self.clear_history)])
-        self.draw_history()
+            n=int(self.cfg["count"]); count=len(songs)*n if self.cfg["use_music"] else n
+            seconds=sum(x.duration for x in songs)*n if self.cfg["use_music"] and self.cfg["duration_mode"]=="music" else e.duration_value(self.cfg)*count
+            self.summary_count.setText(str(count)); self.summary_time.setText(fmt(seconds))
+            self.start_btn.setText(f"BẮT ĐẦU XUẤT VIDEO ({count})")
+        except Exception:
+            self.summary_count.setText("—"); self.summary_time.setText("Kiểm tra thời lượng"); self.start_btn.setText("BẮT ĐẦU XUẤT VIDEO")
     def draw_history(self):
-        self.hist_tree.delete(*self.hist_tree.get_children())
-        for i,r in enumerate(reversed(self.history[-5000:])):
-            self.hist_tree.insert("","end",iid=str(i),values=(r.get("time",""),r.get("output",""),fmt(r.get("duration",0)),r.get("encoder","")))
+        self.hist_tree.setRowCount(0)
+        for r in reversed(self.history[-5000:]): self.append(self.hist_tree,[r.get("time",""),r.get("output",""),fmt(r.get("duration",0)),r.get("encoder","")])
     def open_history(self):
-        sel=self.hist_tree.selection()
-        if sel: open_path(self.hist_tree.item(sel[0],"values")[1])
+        r=self.hist_tree.currentRow()
+        if r>=0: self.open_path(self.hist_tree.item(r,1).text())
     def clear_history(self):
-        if messagebox.askyesno("Xóa lịch sử","Chỉ xóa lịch sử; không xóa video?"):
+        if self.confirm("Xóa lịch sử","Chỉ xóa lịch sử; không xóa video?"):
             self.history=[]; e.save_json(self.data/"history.json",self.history); self.draw_history()
-    def build_presets(self):
-        p=self.panel(self.preset_tab,"Preset","Lưu cấu hình riêng theo kênh. Gồm đường dẫn, danh sách nhạc, thông số video và output."); p.pack(fill="both",expand=True)
-        self.preset_tree=self.tree(p,("Tên preset","Source","Output"),(180,360,360),13)
-        self.buttons(p,[("Lưu preset mới",self.save_preset),("Áp dụng",self.apply_preset),("Xóa preset",self.delete_preset)])
-        self.draw_presets()
     def draw_presets(self):
-        self.preset_tree.delete(*self.preset_tree.get_children()); self.preset_names=list(sorted(self.presets))
-        for i,name in enumerate(self.preset_names):
-            c=self.presets[name]; self.preset_tree.insert("","end",iid=str(i),values=(name,"; ".join(c.get("source",[])),c.get("output","")))
+        self.preset_tree.setRowCount(0)
+        for name in sorted(self.presets):
+            c=self.presets[name]; self.append(self.preset_tree,[name,"; ".join(c.get("source",[])),c.get("output","")])
     def save_preset(self):
-        name=simpledialog.askstring("Preset","Tên preset:",parent=self.root)
-        if name and (name not in self.presets or messagebox.askyesno("Preset","Ghi đè preset cùng tên?")):
+        name,ok=QInputDialog.getText(self,"Preset","Tên preset:")
+        if ok and name and (name not in self.presets or self.confirm("Preset","Ghi đè preset cùng tên?")):
             self.presets[name]=self.current(); e.save_json(self.data/"presets.json",self.presets); self.draw_presets()
     def chosen_preset(self):
-        s=self.preset_tree.selection(); return self.preset_names[int(s[0])] if s else None
+        r=self.preset_tree.currentRow(); return self.preset_tree.item(r,0).text() if r>=0 else None
     def apply_preset(self):
         name=self.chosen_preset()
         if name: self.apply_config(self.presets[name])
     def delete_preset(self):
         name=self.chosen_preset()
-        if name and messagebox.askyesno("Preset",f"Xóa preset {name}?"):
+        if name and self.confirm("Preset",f"Xóa preset {name}?"):
             del self.presets[name]; e.save_json(self.data/"presets.json",self.presets); self.draw_presets()
-    def build_settings(self):
-        p=self.panel(self.settings_tab,"Cài đặt chung"); p.pack(fill="x")
-        self.row(p,"Giao diện","theme",["Light","Dark","System"])
-        self.row(p,"Màu chủ đạo","accent",list(ACCENTS))
-        for label,key in [("Tự động lưu cấu hình gần nhất","autosave"),("Khôi phục danh sách nhạc khi mở app","restore_music"),("Lưu lịch sử xuất video","save_history"),("Lưu số lượt sử dụng source (Random Smart)","save_usage"),("Thông báo khi hoàn thành batch","notify"),("Cache source đã chuẩn hóa để tăng tốc lần sau","cache")]: self.check(p,label,key)
-        hint=self.label(p,"Xử lý tuần tự 1 video/lần để tránh quá tải. Cache có thể chiếm nhiều dung lượng; có thể xóa khi không render.",True); hint.configure(wraplength=700); hint.pack(anchor="w")
-        self.buttons(p,[("Lưu ngay",lambda:self.save(True)),("Xuất cấu hình",self.export_config),("Nhập cấu hình",self.import_config),("Mặc định",self.reset),("Mở thư mục data",lambda:open_path(self.data))])
-        self.buttons(p,[("Xóa cache",self.clear_cache),("Xóa thống kê source",self.clear_usage)])
     def apply_config(self,raw):
-        if self.busy: messagebox.showinfo("Đang xử lý","Dừng batch trước khi nạp cấu hình."); return
+        if self.busy: self.info("Đang xử lý","Dừng batch trước khi nạp cấu hình."); return
         if not isinstance(raw,dict): raise ValueError("Cấu hình không hợp lệ.")
-        cfg={**e.DEFAULTS,**raw}
+        cfg={**e.DEFAULTS,**raw}; self.loading=True; self.cfg=cfg
         self.source=list(cfg["source"]); self.music=list(cfg["music"]); self.selected=set(cfg["selected"])
-        for k in self.v: self.v[k].set(cfg[k])
-        self.refresh_source(); self.refresh_music(); self.save()
+        for k,w in self.controls.items():
+            if isinstance(w,QCheckBox): w.setChecked(bool(cfg[k]))
+            elif isinstance(w,QComboBox): w.setCurrentIndex(max(0,w.findData(str(cfg[k]))))
+            elif isinstance(w,QSpinBox):
+                try: w.setValue(int(cfg[k]))
+                except (TypeError,ValueError): w.setValue(w.minimum())
+            elif isinstance(w,QLineEdit): w.setText(str(cfg[k]))
+        (self.music_radio if cfg["duration_mode"]=="music" else self.custom_radio).setChecked(True)
+        self.loading=False; self.theme(); self.refresh_source(); self.refresh_music(); self.update_dynamic(); self.save()
     def export_config(self):
-        p=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("JSON","*.json")],initialfile="rvm-settings.json")
+        p,_=QFileDialog.getSaveFileName(self,"Xuất cấu hình","rvm-settings.json","JSON (*.json)")
         if p: e.save_json(p,self.current())
     def import_config(self):
-        p=filedialog.askopenfilename(filetypes=[("JSON","*.json")])
+        p,_=QFileDialog.getOpenFileName(self,"Nhập cấu hình","","JSON (*.json)")
         if p:
             try: self.apply_config(json.loads(Path(p).read_text(encoding="utf-8")))
-            except Exception as ex: messagebox.showerror("Lỗi cấu hình",str(ex))
+            except Exception as ex: self.warn("Lỗi cấu hình",ex)
     def reset(self):
-        if messagebox.askyesno("Mặc định","Đặt lại cấu hình, không xóa lịch sử hoặc video?"): self.apply_config(e.DEFAULTS); self.save(True)
+        if self.confirm("Mặc định","Đặt lại cấu hình, không xóa lịch sử hoặc video?"): self.apply_config(e.DEFAULTS); self.save(True)
     def clear_cache(self):
-        if self.busy: return messagebox.showinfo("Đang xử lý","Không xóa cache khi đang xuất.")
-        if messagebox.askyesno("Cache","Xóa các clip đã chuẩn hóa? Không xóa source gốc."):
-            shutil.rmtree(self.data/"cache",ignore_errors=True)
+        if self.busy: self.info("Đang xử lý","Không xóa cache khi đang xuất."); return
+        if self.confirm("Cache","Xóa các clip đã chuẩn hóa? Không xóa source gốc."): shutil.rmtree(self.data/"cache",ignore_errors=True)
     def clear_usage(self):
-        if self.busy: return messagebox.showinfo("Đang xử lý","Không xóa khi đang xuất.")
-        if messagebox.askyesno("Thống kê","Đặt lượt dùng source về 0?"):
-            self.usage={}; e.save_json(self.data/"usage.json",{})
-    def build_about(self):
-        p=self.panel(self.about_tab,"Random Video Mixer  •  v"+e.VERSION,"Công cụ ghép video ngẫu nhiên và xuất theo nhạc. Hoạt động offline, xử lý cục bộ."); p.pack(fill="both",expand=True)
-        for line in ["Nền tảng: Windows 10 / 11  •  Python + FFmpeg","Video engine: H.264 / MP4  •  FFprobe kiểm tra source","Cách dùng: Thêm source → Thêm và tích nhạc → Chọn thời lượng → Chọn output → Bắt đầu xuất.",
-                     "Fast Mix yêu cầu thông số tương thích; Auto chọn GPU hoặc CPU khi cần. Không có hiệu ứng chuyển cảnh.",
-                     "Quyền riêng tư: Không gửi video/nhạc lên máy chủ. Lịch sử và cấu hình lưu trên máy.",
-                     "Thư viện: Python (PSF), Tcl/Tk, FFmpeg (giấy phép tùy bản FFmpeg cài). Xem README và THIRD_PARTY_NOTICES."]:
-            l=self.label(p,line); l.configure(wraplength=850); l.pack(anchor="w",pady=5)
-        self.buttons(p,[("Kiểm tra FFmpeg / GPU",self.check_system),("Mở hướng dẫn",lambda:open_path(e.BASE/"README.md")),("Mở thư mục data",lambda:open_path(self.data))])
-        self.system_status=self.label(p,"Chưa kiểm tra hệ thống.",True); self.system_status.configure(wraplength=800); self.system_status.pack(anchor="w",pady=10)
+        if self.busy: self.info("Đang xử lý","Không xóa khi đang xuất."); return
+        if self.confirm("Thống kê","Đặt lượt dùng source về 0?"): self.usage={}; e.save_json(self.data/"usage.json",{})
     def check_system(self):
-        self.system_status.configure(text="Đang kiểm tra bộ mã hóa thực tế...")
+        self.system_status.setText("Đang kiểm tra bộ mã hóa thực tế…")
         def check():
             try:
-                ff=e.exe("ffmpeg"); fp=e.exe("ffprobe")
-                vals=[f"FFmpeg: {ff}",f"FFprobe: {fp}"]
+                vals=[f"FFmpeg: {e.exe('ffmpeg')}",f"FFprobe: {e.exe('ffprobe')}"]
                 for name in ("libx264","h264_nvenc","h264_amf","h264_qsv"): vals.append(f"{name}: "+("Hoạt động" if e.test_encoder(name) else "Không khả dụng"))
                 vals.append(f"Ổ data còn {shutil.disk_usage(self.data).free/1024**3:.1f} GB")
                 self.events.put(("system","\n".join(vals)))
             except Exception as ex: self.events.put(("system",str(ex)))
         threading.Thread(target=check,daemon=True).start()
     def export_log(self):
-        p=filedialog.asksaveasfilename(defaultextension=".txt",initialfile="rvm-log.txt")
-        if p: Path(p).write_text(self.logbox.get("1.0","end"),encoding="utf-8")
-    def log(self,s):
-        self.logbox.insert("end",dt.datetime.now().strftime("[%H:%M:%S] ")+s+"\n"); self.logbox.see("end")
+        p,_=QFileDialog.getSaveFileName(self,"Lưu nhật ký","rvm-log.txt","Text (*.txt)")
+        if p: Path(p).write_text(self.logbox.toPlainText(),encoding="utf-8")
+    def log(self,s): self.logbox.appendPlainText(dt.datetime.now().strftime("[%H:%M:%S] ")+s)
     def set_busy(self,on):
-        self.busy=on
-        for b in (self.preview_btn,self.start_btn): b.configure(state="disabled" if on else "normal")
+        self.busy=on; self.preview_btn.setEnabled(not on); self.start_btn.setEnabled(not on)
     def prepare(self,auto):
         if self.busy: return
         cfg=self.current()
@@ -402,15 +710,14 @@ class App:
             e.exe("ffmpeg"); e.exe("ffprobe")
             if not cfg["source"]: raise e.MixerError("Hãy thêm video source.")
             if not cfg["output"]: raise e.MixerError("Hãy chọn thư mục xuất.")
-            # Output cannot be input source itself; nested output is excluded during scan.
             o=Path(cfg["output"]).resolve()
             for p in self.source:
                 x=Path(p).resolve()
                 if x.is_dir() and (o==x or o in x.parents): raise e.MixerError("Hãy chọn thư mục output riêng, không trùng hoặc chứa thư mục source.")
             if cfg["use_music"] and not self.selected: raise e.MixerError("Hãy tích chọn ít nhất 1 bài hoặc tắt nhạc nền.")
-        except Exception as ex: messagebox.showerror("Kiểm tra cấu hình",str(ex)); return
-        self.set_busy(True); self.cancel.clear(); self.pause.clear(); self.tabs.select(self.queue_tab)
-        self.jobs=[]; self.queue_tree.delete(*self.queue_tree.get_children()); self.qstatus.configure(text="Đang kiểm tra source và lập kế hoạch..."); self.progress["value"]=0
+        except Exception as ex: self.warn("Kiểm tra cấu hình",ex); return
+        self.set_busy(True); self.cancel.clear(); self.pause.clear(); self.navigate(1)
+        self.jobs=[]; self.queue_tree.setRowCount(0); self.qstatus.setText("Đang kiểm tra source và lập kế hoạch…"); self.progress.setValue(0)
         def prep():
             try:
                 clips=[]; errors=0
@@ -429,9 +736,8 @@ class App:
             except Exception as ex: self.events.put(("planerror",str(ex)))
         threading.Thread(target=prep,daemon=True).start()
     def start_queue(self):
-        if self.busy or not self.jobs:
-            return
-        cfg=self.job_cfg; jobs=[(i,j) for i,j in enumerate(self.jobs) if self.queue_tree.set(str(i),"Trạng thái")!="Hoàn thành"]
+        if self.busy or not self.jobs: return
+        cfg=self.job_cfg; jobs=[(i,j) for i,j in enumerate(self.jobs) if self.queue_tree.item(i,4).text()!="Hoàn thành"]
         if not jobs: return
         self.set_busy(True); self.cancel.clear(); self.pause.clear()
         def work():
@@ -439,10 +745,8 @@ class App:
             done=0
             for i,j in jobs:
                 try:
-                    enc.checkpoint()
-                    self.events.put(("job",(i,0,"Đang xử lý")))
-                    result=enc.render(j,cfg,lambda v:self.events.put(("job",(i,v,"Đang xử lý"))))
-                    self.events.put(("done",(i,j,result,cfg)))
+                    enc.checkpoint(); self.events.put(("job",(i,0,"Đang xử lý")))
+                    result=enc.render(j,cfg,lambda v:self.events.put(("job",(i,v,"Đang xử lý")))); self.events.put(("done",(i,j,result,cfg)))
                 except e.Cancelled:
                     self.events.put(("job",(i,0,"Đã dừng"))); break
                 except Exception as ex:
@@ -452,10 +756,10 @@ class App:
         threading.Thread(target=work,daemon=True).start()
     def toggle_pause(self):
         if self.busy:
-            if self.pause.is_set(): self.pause.clear(); self.qstatus.configure(text="Tiếp tục xử lý...")
-            else: self.pause.set(); self.qstatus.configure(text="Sẽ tạm dừng sau đoạn đang xử lý.")
+            if self.pause.is_set(): self.pause.clear(); self.qstatus.setText("Tiếp tục xử lý…")
+            else: self.pause.set(); self.qstatus.setText("Sẽ tạm dừng sau đoạn đang xử lý.")
     def stop(self):
-        if self.busy: self.cancel.set(); self.pause.clear(); self.qstatus.configure(text="Đang dừng...")
+        if self.busy: self.cancel.set(); self.pause.clear(); self.qstatus.setText("Đang dừng…")
     def poll(self):
         try:
             while True:
@@ -467,87 +771,86 @@ class App:
                     if auto: self.selected.update(set(tracks)-prev)
                     self.draw_tracks(); self.save()
                     for p,err in errors.items(): self.log(f"Nhạc lỗi: {p}: {err}")
+                elif kind=="source_count":
+                    token,n=data
+                    if token==self.source_scan_id: self.source_info.setText(f"{len(self.source)} đường dẫn  •  {n} clip video")
                 elif kind=="planned":
                     self.jobs,self.job_cfg,auto=data
-                    for i,j in enumerate(self.jobs): self.queue_tree.insert("","end",iid=str(i),values=(j.output.name,fmt(j.duration),len(j.segments),"0%","Chờ"))
-                    self.set_busy(False); self.qstatus.configure(text=f"{len(self.jobs)} video đã lập kế hoạch")
-                    if auto: self.start_queue()
+                    for j in self.jobs: self.append(self.queue_tree,[j.output.name,fmt(j.duration),len(j.segments),"0%","Chờ"])
+                    self.set_busy(False); self.qstatus.setText(f"{len(self.jobs)} video đã lập kế hoạch")
+                    if auto and not self.closing and not self.cancel.is_set(): self.start_queue()
                 elif kind=="planerror":
-                    self.set_busy(False); self.qstatus.configure(text=data); self.log(data); messagebox.showwarning("Không thể lập kế hoạch",data)
+                    self.set_busy(False); self.qstatus.setText(data); self.log(data)
+                    if not self.closing: self.warn("Không thể lập kế hoạch",data)
                 elif kind=="log": self.log(data)
-                elif kind=="system": self.system_status.configure(text=data)
+                elif kind=="system": self.system_status.setText(data)
                 elif kind=="job":
-                    i,v,s=data; self.queue_tree.set(str(i),"Tiến độ",f"{v*100:.0f}%"); self.queue_tree.set(str(i),"Trạng thái",s)
+                    i,v,s=data; self.queue_tree.item(i,3).setText(f"{v*100:.0f}%"); self.queue_tree.item(i,4).setText(s)
                 elif kind=="done":
-                    i,j,enc,cfg=data; self.queue_tree.set(str(i),"Tiến độ","100%"); self.queue_tree.set(str(i),"Trạng thái","Hoàn thành")
+                    i,j,enc,cfg=data; self.queue_tree.item(i,3).setText("100%"); self.queue_tree.item(i,4).setText("Hoàn thành")
                     self.log("Hoàn thành: "+str(j.output))
                     if cfg["save_history"]:
                         self.history.append(dict(time=dt.datetime.now().isoformat(timespec="seconds"),output=str(j.output),duration=j.duration,encoder=enc)); e.save_json(self.data/"history.json",self.history); self.draw_history()
                     if cfg["save_usage"]:
-                        for s in j.segments: p=str(s.clip.path); self.usage[p]=self.usage.get(p,0)+1
+                        for s in j.segments:
+                            p=str(s.clip.path); self.usage[p]=self.usage.get(p,0)+1
                         e.save_json(self.data/"usage.json",self.usage)
-                elif kind=="total": self.progress["value"]=data
+                elif kind=="total": self.progress.setValue(round(data))
                 elif kind=="finished":
                     self.set_busy(False)
-                    completed=sum(self.queue_tree.set(i,"Trạng thái")=="Hoàn thành" for i in self.queue_tree.get_children())
+                    completed=sum(self.queue_tree.item(i,4).text()=="Hoàn thành" for i in range(self.queue_tree.rowCount()))
                     s=f"{'Đã dừng' if data else 'Đã xử lý'} · {completed}/{len(self.jobs)} video hoàn thành."
-                    self.qstatus.configure(text=s); self.log(s)
-                    if self.v["notify"].get(): messagebox.showinfo("Random Video Mixer",s)
+                    self.qstatus.setText(s); self.log(s)
+                    if self.cfg["notify"] and not self.closing: self.info("Random Video Mixer",s)
         except queue.Empty: pass
-        finally: self.root.after(100,self.poll)
-    def close(self):
+        if self.closing and not self.busy: self.close()
+    def closeEvent(self,event):
         if self.busy:
-            if not messagebox.askyesno("Đang xử lý","Dừng batch rồi đóng app?"): return
-            self.stop(); self.root.after(150,self.close_when_idle); return
-        self.save(); self.root.destroy()
-    def close_when_idle(self):
-        if self.busy: self.root.after(150,self.close_when_idle)
-        else: self.save(); self.root.destroy()
+            if not self.closing and self.confirm("Đang xử lý","Dừng batch rồi đóng app?"):
+                self.closing=True; self.stop()
+            event.ignore(); return
+        self.save(); event.accept()
 
-def make_root():
-    try:
-        from tkinterdnd2 import TkinterDnD
-        root=TkinterDnD.Tk()
-    except (ImportError,RuntimeError,tk.TclError): root=tk.Tk()
-    return root
+def make_app():
+    app=QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    app.setFont(QFont("Segoe UI",10))
+    app.setApplicationName("Random Video Mixer")
+    return app
 
 def smoke_test(result_path):
-    """Exercise the actual GUI in the packaged Windows application without touching user settings."""
+    """Test the packaged interface and capture a real rendered preview."""
     import tempfile, traceback
-    result=Path(result_path).resolve()
-    root=None
-    original_settings_path=e.settings_path
+    result=Path(result_path).resolve(); original_settings_path=e.settings_path
     try:
         with tempfile.TemporaryDirectory(prefix="rvm-smoke-") as td:
             e.settings_path=lambda:Path(td)
-            root=make_root()
-            root.withdraw()
-            errors=[]
-            root.report_callback_exception=lambda typ, value, tb:errors.append("".join(traceback.format_exception(typ,value,tb)))
-            app=App(root)
-            root.update()
-            assert len(app.tabs.tabs())==6, "Missing application tabs"
+            qt=make_app(); w=App(); w.resize(1320,850); w.show(); qt.processEvents()
+            assert w.pages.count()==6
             for theme in ("Light","Dark","System"):
-                app.v["theme"].set(theme)
-                for tab in app.tabs.tabs():
-                    app.tabs.select(tab); root.update()
-            app.v["method"].set("CPU Render")
-            root.update()
-            assert app.method_hint.cget("text")==METHODS["CPU Render"]
-            assert callable(app.panel) and callable(app.field)
-            app.save(True)
-            assert e.load_json(app.statefile,{})["method"]=="CPU Render"
-            assert not errors, "\n".join(errors)
-            root.destroy(); root=None
-            result.write_text("PASS: 6 tabs, themes, settings, processing description, packaged GUI startup.\n",encoding="utf-8")
+                w.controls["theme"].setCurrentIndex(w.controls["theme"].findData(theme))
+                for i in range(6): w.navigate(i); qt.processEvents()
+            w.controls["method"].setCurrentIndex(w.controls["method"].findData("CPU Render"))
+            assert w.method_hint.text()==METHODS["CPU Render"]
+            w.save(True); assert e.load_json(w.statefile,{})["method"]=="CPU Render"
+            w.controls["theme"].setCurrentIndex(w.controls["theme"].findData("Dark"))
+            w.controls["method"].setCurrentIndex(w.controls["method"].findData("Auto"))
+            w.navigate(0)
+            # Exercise real checkbox selection and totals without probing disk media.
+            w.source=[td]; w.refresh_source(); w.source_tree.item(0,0).setText(r"D:\Source\Video-Clips"); w.source_info.setText("1 thư mục nguồn")
+            w.tracks={str(Path(td)/name):e.Clip(Path(td)/name,seconds) for name,seconds in [("Midnight Love.mp3",205),("Lost in Dreams.mp3",252),("Ocean Eyes.wav",228),("Night Drive.mp3",306),("Feel the Rhythm.mp3",216),("Summer Memories.mp3",272),("Silent Nights.wav",232),("Deep Emotion.mp3",255)]}
+            w.selected=set(list(w.tracks)[:5]); w.draw_tracks()
+            assert w.summary_count.text()=="5"
+            w.music_tree.item(0,0).setCheckState(UNCHECKED); assert w.summary_count.text()=="4"
+            w.music_tree.item(0,0).setCheckState(CHECKED); assert w.summary_count.text()=="5"
+            w.controls["output"].setText(r"D:\Output\Video")
+            qt.processEvents()
+            assert w.grab().save(str(result.with_suffix(".png")))
+            w.close(); qt.processEvents(); w.style_files.cleanup()
+            result.write_text("PASS: six pages, all themes, saved settings, method descriptions, music selection, summary, screenshot.\n",encoding="utf-8")
     except BaseException:
-        result.write_text(traceback.format_exc(),encoding="utf-8")
-        raise
-    finally:
-        e.settings_path=original_settings_path
-        if root is not None:
-            try: root.destroy()
-            except tk.TclError: pass
+        result.write_text(traceback.format_exc(),encoding="utf-8"); raise
+    finally: e.settings_path=original_settings_path
 
 def main():
     import sys
@@ -555,5 +858,4 @@ def main():
         try: smoke_test(sys.argv[2])
         except BaseException: raise SystemExit(1)
         return
-    root=make_root()
-    App(root); root.mainloop()
+    qt=make_app(); w=App(); w.show(); raise SystemExit(qt.exec())

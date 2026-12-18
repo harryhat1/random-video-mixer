@@ -34,7 +34,7 @@ class App:
         self.source=list(self.cfg["source"]); self.music=list(self.cfg["music"]); self.selected=set(self.cfg["selected"])
         self.usage=e.load_json(self.data/"usage.json",{}); self.history=e.load_json(self.data/"history.json",[])
         self.presets=e.load_json(self.data/"presets.json",{})
-        self.v={k:(tk.BooleanVar(value=v) if isinstance(v,bool) else tk.StringVar(value=str(v))) for k,v in self.cfg.items() if k not in ("source","music","selected","geometry")}
+        self.v={k:(tk.BooleanVar(master=root,value=v) if isinstance(v,bool) else tk.StringVar(master=root,value=str(v))) for k,v in self.cfg.items() if k not in ("source","music","selected","geometry")}
         self.events=queue.Queue(); self.cancel=threading.Event(); self.pause=threading.Event()
         self.busy=False; self.scan_id=0; self.jobs=[]; self.tracks={}; self.music_errors={}; self.save_after=None
         self.root.title("Random Video Mixer  •  v"+e.VERSION)
@@ -58,36 +58,36 @@ class App:
                 with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
                     light=bool(winreg.QueryValueEx(k,"AppsUseLightTheme")[0])
             except OSError: pass
-        self.bg="#edf0f5" if light else "#10131b"; self.panel="#ffffff" if light else "#1a1f2c"
+        self.bg="#edf0f5" if light else "#10131b"; self.panel_bg="#ffffff" if light else "#1a1f2c"
         self.fg="#202735" if light else "#eef1f8"; self.muted="#59677d" if light else "#aab5ca"
-        self.field="#f4f6fa" if light else "#222a3b"; self.accent=ACCENTS.get(self.v["accent"].get(),"#8064ef")
+        self.field_bg="#f4f6fa" if light else "#222a3b"; self.accent=ACCENTS.get(self.v["accent"].get(),"#8064ef")
         s=self.style; self.root.configure(bg=self.bg)
         s.configure(".",background=self.bg,foreground=self.fg,font=("Segoe UI",10),borderwidth=0)
-        s.configure("TFrame",background=self.bg); s.configure("Panel.TFrame",background=self.panel)
+        s.configure("TFrame",background=self.bg); s.configure("Panel.TFrame",background=self.panel_bg)
         s.configure("TLabel",background=self.bg,foreground=self.fg)
-        s.configure("Panel.TLabel",background=self.panel,foreground=self.fg)
-        s.configure("Muted.TLabel",background=self.panel,foreground=self.muted,font=("Segoe UI",9))
+        s.configure("Panel.TLabel",background=self.panel_bg,foreground=self.fg)
+        s.configure("Muted.TLabel",background=self.panel_bg,foreground=self.muted,font=("Segoe UI",9))
         s.configure("Title.TLabel",background=self.bg,foreground=self.fg,font=("Segoe UI",24,"bold"))
-        s.configure("Section.TLabel",background=self.panel,foreground=self.fg,font=("Segoe UI",13,"bold"))
-        s.configure("TButton",background=self.field,foreground=self.fg,padding=(11,7))
-        s.map("TButton",background=[("active",self.accent),("disabled",self.panel)],foreground=[("active","white"),("disabled",self.muted)])
+        s.configure("Section.TLabel",background=self.panel_bg,foreground=self.fg,font=("Segoe UI",13,"bold"))
+        s.configure("TButton",background=self.field_bg,foreground=self.fg,padding=(11,7))
+        s.map("TButton",background=[("active",self.accent),("disabled",self.panel_bg)],foreground=[("active","white"),("disabled",self.muted)])
         s.configure("Accent.TButton",background=self.accent,foreground="white",font=("Segoe UI",11,"bold"),padding=10)
-        s.map("Accent.TButton",background=[("active",self.accent),("disabled",self.field)],foreground=[("disabled",self.muted)])
-        s.configure("TCheckbutton",background=self.panel,foreground=self.fg)
-        s.map("TCheckbutton",background=[("active",self.panel)])
-        s.configure("TEntry",fieldbackground=self.field,foreground=self.fg,insertcolor=self.fg,padding=5)
-        s.configure("TCombobox",fieldbackground=self.field,foreground=self.fg,arrowcolor=self.fg,padding=5)
-        s.map("TCombobox",fieldbackground=[("readonly",self.field)],foreground=[("readonly",self.fg)])
-        self.root.option_add("*TCombobox*Listbox.background",self.field)
+        s.map("Accent.TButton",background=[("active",self.accent),("disabled",self.field_bg)],foreground=[("disabled",self.muted)])
+        s.configure("TCheckbutton",background=self.panel_bg,foreground=self.fg)
+        s.map("TCheckbutton",background=[("active",self.panel_bg)])
+        s.configure("TEntry",fieldbackground=self.field_bg,foreground=self.fg,insertcolor=self.fg,padding=5)
+        s.configure("TCombobox",fieldbackground=self.field_bg,foreground=self.fg,arrowcolor=self.fg,padding=5)
+        s.map("TCombobox",fieldbackground=[("readonly",self.field_bg)],foreground=[("readonly",self.fg)])
+        self.root.option_add("*TCombobox*Listbox.background",self.field_bg)
         self.root.option_add("*TCombobox*Listbox.foreground",self.fg)
-        s.configure("Treeview",background=self.field,fieldbackground=self.field,foreground=self.fg,rowheight=29)
-        s.configure("Treeview.Heading",background=self.panel,foreground=self.fg,font=("Segoe UI",9,"bold"),padding=6)
+        s.configure("Treeview",background=self.field_bg,fieldbackground=self.field_bg,foreground=self.fg,rowheight=29)
+        s.configure("Treeview.Heading",background=self.panel_bg,foreground=self.fg,font=("Segoe UI",9,"bold"),padding=6)
         s.map("Treeview",background=[("selected",self.accent)],foreground=[("selected","white")])
         s.configure("TNotebook",background=self.bg,borderwidth=0)
-        s.configure("TNotebook.Tab",background=self.panel,foreground=self.muted,padding=(17,10))
+        s.configure("TNotebook.Tab",background=self.panel_bg,foreground=self.muted,padding=(17,10))
         s.map("TNotebook.Tab",background=[("selected",self.accent)],foreground=[("selected","white")])
-        s.configure("Horizontal.TProgressbar",background=self.accent,troughcolor=self.field,thickness=9)
-        if hasattr(self,"logbox"): self.logbox.configure(bg=self.field,fg=self.fg,insertbackground=self.fg)
+        s.configure("Horizontal.TProgressbar",background=self.accent,troughcolor=self.field_bg,thickness=9)
+        if hasattr(self,"logbox"): self.logbox.configure(bg=self.field_bg,fg=self.fg,insertbackground=self.fg)
         if hasattr(self,"scroll_canvas"): self.scroll_canvas.configure(bg=self.bg)
 
     def current(self):
@@ -137,7 +137,7 @@ class App:
         base=ttk.Frame(self.root,padding=16); base.pack(fill="both",expand=True)
         top=ttk.Frame(base); top.pack(fill="x",pady=(0,12))
         ttk.Label(top,text="Random Video Mixer",style="Title.TLabel").pack(side="left")
-        ttk.Label(top,text="WINDOWS DESKTOP  /  v1.0.0",foreground=self.muted).pack(side="right")
+        ttk.Label(top,text="WINDOWS DESKTOP  /  v"+e.VERSION,foreground=self.muted).pack(side="right")
         self.tabs=ttk.Notebook(base); self.tabs.pack(fill="both",expand=True)
         self.create=ttk.Frame(self.tabs,padding=8); self.queue_tab=ttk.Frame(self.tabs,padding=10)
         self.hist_tab=ttk.Frame(self.tabs,padding=10); self.preset_tab=ttk.Frame(self.tabs,padding=10)
@@ -167,7 +167,7 @@ class App:
         music=self.panel(left,"Danh sách nhạc","Tích chọn đúng bài muốn dùng. Mỗi bài tạo một video riêng."); music.pack(fill="both",expand=True)
         self.check(music,"Sử dụng nhạc nền","use_music")
         self.buttons(music,[("+ File nhạc",self.add_music_files),("+ Thư mục",self.add_music_folder),("Xóa danh sách",self.clear_music)])
-        self.search=tk.StringVar(); ttk.Entry(music,textvariable=self.search).pack(fill="x",pady=4)
+        self.search=tk.StringVar(master=self.root); ttk.Entry(music,textvariable=self.search).pack(fill="x",pady=4)
         self.search.trace_add("write",lambda *_:self.draw_tracks())
         self.label(music,"Tìm theo tên bài hoặc đường dẫn",True).pack(anchor="w")
         self.music_tree=self.tree(music,("Chọn","Tên bài","Thời lượng"),(52,300,90),10)
@@ -295,7 +295,7 @@ class App:
         self.progress=ttk.Progressbar(panel,maximum=100); self.progress.pack(fill="x",pady=(6,3))
         self.qstatus=self.label(panel,"Chưa có hàng đợi",True); self.qstatus.pack(anchor="w")
         self.buttons(panel,[("Chạy hàng đợi",self.start_queue),("Tạm dừng / Tiếp tục",self.toggle_pause),("Dừng",self.stop),("Mở output",lambda:open_path(self.v["output"].get())),("Lưu nhật ký",self.export_log)])
-        self.logbox=tk.Text(panel,height=8,wrap="word",bg=self.field,fg=self.fg,font=("Consolas",9),relief="flat")
+        self.logbox=tk.Text(panel,height=8,wrap="word",bg=self.field_bg,fg=self.fg,font=("Consolas",9),relief="flat")
         self.logbox.pack(fill="both",expand=True)
     def build_history(self):
         p=self.panel(self.hist_tab,"Lịch sử xuất video","Lịch sử chỉ lưu cục bộ. Không xóa video khi xóa lịch sử."); p.pack(fill="both",expand=True)
@@ -504,9 +504,56 @@ class App:
         if self.busy: self.root.after(150,self.close_when_idle)
         else: self.save(); self.root.destroy()
 
-def main():
+def make_root():
     try:
         from tkinterdnd2 import TkinterDnD
         root=TkinterDnD.Tk()
     except (ImportError,RuntimeError,tk.TclError): root=tk.Tk()
+    return root
+
+def smoke_test(result_path):
+    """Exercise the actual GUI in the packaged Windows application without touching user settings."""
+    import tempfile, traceback
+    result=Path(result_path).resolve()
+    root=None
+    original_settings_path=e.settings_path
+    try:
+        with tempfile.TemporaryDirectory(prefix="rvm-smoke-") as td:
+            e.settings_path=lambda:Path(td)
+            root=make_root()
+            root.withdraw()
+            errors=[]
+            root.report_callback_exception=lambda typ, value, tb:errors.append("".join(traceback.format_exception(typ,value,tb)))
+            app=App(root)
+            root.update()
+            assert len(app.tabs.tabs())==6, "Missing application tabs"
+            for theme in ("Light","Dark","System"):
+                app.v["theme"].set(theme)
+                for tab in app.tabs.tabs():
+                    app.tabs.select(tab); root.update()
+            app.v["method"].set("CPU Render")
+            root.update()
+            assert app.method_hint.cget("text")==METHODS["CPU Render"]
+            assert callable(app.panel) and callable(app.field)
+            app.save(True)
+            assert e.load_json(app.statefile,{})["method"]=="CPU Render"
+            assert not errors, "\n".join(errors)
+            root.destroy(); root=None
+            result.write_text("PASS: 6 tabs, themes, settings, processing description, packaged GUI startup.\n",encoding="utf-8")
+    except BaseException:
+        result.write_text(traceback.format_exc(),encoding="utf-8")
+        raise
+    finally:
+        e.settings_path=original_settings_path
+        if root is not None:
+            try: root.destroy()
+            except tk.TclError: pass
+
+def main():
+    import sys
+    if len(sys.argv)==3 and sys.argv[1]=="--smoke-test":
+        try: smoke_test(sys.argv[2])
+        except BaseException: raise SystemExit(1)
+        return
+    root=make_root()
     App(root); root.mainloop()

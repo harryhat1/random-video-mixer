@@ -6,14 +6,14 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-VERSION="1.0.1"
+VERSION="1.1.0"
 VIDEO_EXT={".mp4",".mov",".mkv",".avi",".webm",".m4v",".mts",".m2ts",".ts",".wmv"}
 AUDIO_EXT={".mp3",".wav",".flac",".m4a",".aac",".ogg",".opus",".wma",".aiff"}
 BASE=Path(__import__("sys").executable).parent if getattr(__import__("sys"),"frozen",False) else Path(__file__).resolve().parents[1]
 DEFAULTS=dict(source=[], music=[], selected=[], output="", recursive=True, use_music=True,
               duration_mode="music", hours="0", minutes="3", seconds="0", count="1",
               random_mode="Smart", repeat=True, mute=True, short_music="Loop", resolution="1080p",
-              fps="30", method="Auto", naming="Original", prefix="", suffix="", theme="System",
+              fps="30", method="Auto", naming="Original", prefix="", suffix="", theme="Dark",
               accent="Purple", autosave=True, restore_music=True, save_history=True, save_usage=True,
               notify=True, cache=True, geometry="1320x850", source_volume="30", music_volume="100")
 class MixerError(RuntimeError): pass

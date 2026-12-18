@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $bin = Join-Path $root 'bin'
 if ((Test-Path (Join-Path $bin 'ffmpeg.exe')) -and (Test-Path (Join-Path $bin 'ffprobe.exe'))) {
-    & (Join-Path $bin 'ffmpeg.exe') -version | Select-Object -First 1
+    & (Join-Path $bin 'ffmpeg.exe') -version
     if ($LASTEXITCODE -eq 0) { exit 0 }
 }
 Write-Host 'Downloading FFmpeg Essentials for Windows from Gyan.dev...'
@@ -21,7 +21,7 @@ try {
     Copy-Item -LiteralPath $fp.FullName -Destination (Join-Path $bin 'ffprobe.exe') -Force
     $license = Get-ChildItem -LiteralPath $work -Filter LICENSE -Recurse | Select-Object -First 1
     if ($license) { Copy-Item -LiteralPath $license.FullName -Destination (Join-Path $bin 'FFmpeg-LICENSE.txt') -Force }
-    & (Join-Path $bin 'ffmpeg.exe') -version | Select-Object -First 1
+    & (Join-Path $bin 'ffmpeg.exe') -version
     if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not run.' }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force

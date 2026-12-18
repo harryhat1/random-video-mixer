@@ -1,5 +1,6 @@
 import json, random, shutil, subprocess, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 from rvm import engine as e
 
 def config(folder,**kw): return {**e.DEFAULTS,"output":str(folder),"use_music":False,"duration_mode":"custom","minutes":"0","seconds":"5",**kw}
@@ -35,6 +36,58 @@ class PlannerTests(unittest.TestCase):
         p=self.folder/"settings.json"; e.save_json(p,{"t":"nhạc đêm"})
         self.assertEqual(e.load_json(p,{})["t"],"nhạc đêm")
 
+class QueueTimingTests(unittest.TestCase):
+    def test_estimate_current_and_later_jobs(self):
+        q=e.QueueTiming({0:100,1:200},0)
+        q.begin(0,0); q.method(0,"h264_qsv",0)
+        self.assertIsNone(q.forecast(0)[0])
+        q.step(0,.5)
+        remaining,rows=q.forecast(10)
+        self.assertAlmostEqual(remaining,50)
+        self.assertEqual(rows[0],(20,10)); self.assertEqual(rows[1],(40,50))
+        self.assertEqual(q.complete(0,20,True),20)
+        q.begin(1,20); q.method(1,"h264_qsv",20)
+        self.assertAlmostEqual(q.forecast(20)[0],40)
+    def test_fallback_resets_progress_and_rate(self):
+        q=e.QueueTiming({0:100,1:200},0)
+        q.begin(0,0); q.method(0,"h264_qsv",0); q.step(0,.5)
+        q.method(0,"libx264",10)
+        self.assertEqual(q.progress,0)
+        self.assertIsNone(q.forecast(10)[0])
+        q.step(0,.25)
+        self.assertAlmostEqual(q.forecast(20)[0],110)
+        self.assertEqual(q.complete(0,50,True),50)
+    def test_pause_excluded_from_rate_included_in_elapsed(self):
+        q=e.QueueTiming({0:100},0)
+        q.begin(0,0); q.method(0,"copy",0); q.step(0,.5)
+        q.set_paused(True,10)
+        self.assertAlmostEqual(q.forecast(70)[0],10)
+        q.set_paused(False,70)
+        self.assertEqual(q.complete(0,80,True),80)
+        q.finish(80)
+        self.assertEqual(q.elapsed(200),80); self.assertEqual(q.forecast(200),(0.,{}))
+    def test_error_does_not_supply_speed_sample(self):
+        q=e.QueueTiming({0:100,1:200},0)
+        q.begin(0,0); q.method(0,"libx264",0); q.step(0,.3)
+        self.assertEqual(q.complete(0,10,False),10)
+        self.assertIsNone(q.forecast(10)[0])
+    def test_encoder_callback_and_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); clip=e.Clip(root/"source.mp4",5,320,180,30)
+            job=e.Job(None,5,root/"out.mp4",[e.Segment(clip,5)])
+            enc=e.Engine(root/"cache")
+            cfg=config(root,resolution="Original",fps="Original",method="Auto")
+            trace=[]
+            def attempt(seg,cfg,encoder,shape,work,progress):
+                if encoder=="h264_qsv": raise e.MixerError("GPU test error")
+                p=work/"prepared.mp4"; p.touch(); return p
+            def run(args,seconds,progress):
+                Path(args[-1]).write_bytes(b"fake video")
+                progress(1)
+            with patch.object(enc,"choose",side_effect=lambda cfg,clips:"h264_qsv" if cfg["method"]=="Auto" else "libx264"), patch.object(enc,"prepared",side_effect=attempt), patch.object(enc,"run",side_effect=run), patch.object(e,"probe",return_value=clip):
+                self.assertEqual(enc.render(job,cfg,on_encoder=trace.append),"libx264")
+            self.assertEqual(trace,["h264_qsv","libx264"])
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"requires FFmpeg")
 class IntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -51,7 +104,9 @@ class IntegrationTests(unittest.TestCase):
     def run_job(self,**kwargs):
         cfg=config(self.out,resolution="Original",fps="Original",**kwargs)
         job=e.plan_jobs(self.clips,[self.song],cfg,seed=1)[0]
-        result=self.eng.render(job,cfg)
+        encoders=[]
+        result=self.eng.render(job,cfg,on_encoder=encoders.append)
+        self.assertEqual(encoders[-1],result)
         self.assertTrue(job.output.is_file())
         clip=e.probe(job.output)
         self.assertLess(abs(clip.duration-job.duration),.12)

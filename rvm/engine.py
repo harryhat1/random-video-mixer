@@ -265,8 +265,8 @@ class Engine:
         st=c.path.stat()
         cut=seg.duration<c.duration-.0001
         # A partial rendered segment is re-encoded to the nearest output frame.
-        d=seg.duration if cut and encoder!="copy" else c.duration
-        key=hashlib.sha256(repr((str(c.path),st.st_mtime_ns,st.st_size,encoder,shape,cfg["mute"],round(d,6),"v3")).encode()).hexdigest()
+        d=c.duration if encoder=="copy" else math.ceil(seg.duration*fps-1e-7)/fps
+        key=hashlib.sha256(repr((str(c.path),st.st_mtime_ns,st.st_size,encoder,shape,cfg["mute"],round(d,6),"v4")).encode()).hexdigest()
         folder=self.cache if cfg.get("cache") and not cut else work
         dest=folder/(key+".mp4")
         if dest.exists() and dest.stat().st_size>0: progress(1); return dest
@@ -289,6 +289,17 @@ class Engine:
         return dest
 
     def render(self,job,cfg,progress=lambda x:None):
+        try:
+            return self._render(job,cfg,progress)
+        except Cancelled:
+            raise
+        except MixerError as ex:
+            if cfg["method"]=="Auto" and fast_compatible(cfg,[s.clip for s in job.segments]) and not job.output.exists():
+                self.log(f"Fast Mix gặp lỗi ({ex}). Thử lại bằng CPU.")
+                return self._render(job,dict(cfg,method="CPU Render"),progress)
+            raise
+
+    def _render(self,job,cfg,progress=lambda x:None):
         self.checkpoint()
         clips=[s.clip for s in job.segments]; encoder=self.choose(cfg,clips)
         self.log(f"{job.output.name}: {encoder} — "+("source tương thích, không mã hóa lại" if encoder=="copy" else "chuẩn hóa khung hình trước khi ghép"))

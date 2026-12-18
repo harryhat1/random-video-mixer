@@ -1,12 +1,12 @@
-# Random Video Mixer — v1.0.1
+# Random Video Mixer — v1.1.0
 
-**v1.0.1:** Sửa lỗi mở ứng dụng do trùng tên thuộc tính màu và hàm giao diện; kiểm tra khởi động bản EXE trong quá trình build.
+**v1.1.0:** Giao diện Qt neon mới, sidebar, thẻ cấu hình bo góc, danh sách nhạc có kéo thả và nghe thử, tổng thời lượng trực tiếp. Giữ nguyên engine FFmpeg và tương thích data từ v1.0.x.
 
 Ứng dụng Windows để ghép ngẫu nhiên các clip ngắn thành video dài, xuất hàng loạt theo từng bài nhạc. Không hiệu ứng chuyển cảnh, không upload lên máy chủ, không sửa hoặc xóa source gốc.
 
 ## Cài đặt bản portable (Windows 10/11 64-bit)
 
-1. Vào **Releases** của repository, tải `RandomVideoMixer-Windows.zip` nếu đã có release. Nếu chưa có, vào **Actions → Build Windows portable → Run workflow**, chọn `main`. Nếu muốn tạo release, tích publish và nhập tag `v1.0.1`. Sau khi build chạy thành công, mở lượt chạy đó và tải artifact `RandomVideoMixer-Windows`. Giải nén cho đến khi thấy thư mục chứa `RandomVideoMixer.exe`.
+1. Vào **Releases** của repository, tải `RandomVideoMixer-Windows.zip` nếu đã có release. Nếu chưa có, vào **Actions → Build Windows portable → Run workflow**, chọn `main`. Nếu muốn tạo release, tích publish và nhập tag `v1.1.0`. Sau khi build chạy thành công, mở lượt chạy đó và tải artifact `RandomVideoMixer-Windows`. Giải nén cho đến khi thấy thư mục chứa `RandomVideoMixer.exe`.
 2. Chạy `Setup-FFmpeg.bat` **một lần** để tải FFmpeg + FFprobe về thư mục `bin`. Cần Internet cho bước tải. Không cần quyền admin. Nếu đã cài FFmpeg trong PATH, có thể bỏ qua.
 3. Mở `RandomVideoMixer.exe`. Từ đây xử lý video offline. Trong tab Giới thiệu, chọn Kiểm tra FFmpeg/GPU để xác minh.
 
@@ -14,23 +14,23 @@
 
 ## Chạy mã nguồn / build riêng
 
-- Cài Python 3.12 64-bit từ https://www.python.org/downloads/windows/ (có Tcl/Tk).
+- Cài Python 3.12 64-bit từ https://www.python.org/downloads/windows/.
 - Giải nén hoặc clone repository. Chạy `Setup-FFmpeg.bat`, sau đó `Run-Source.bat` hoặc `py -3 main.py`.
-- Không có thư viện ngoài bắt buộc để chạy source. Để kéo thả file, chạy `py -3 -m pip install tkinterdnd2==0.4.3`.
+- Cài giao diện Qt: `py -3 -m pip install PySide6-Essentials==6.8.3` (Run-Source.bat sẽ tự cài nếu thiếu). Kéo thả đã tích hợp sẵn.
 - Để tự build exe portable: chạy `Build-Windows.bat`. Script cài build dependency và gọi PyInstaller. Thành phẩm trong `dist/RandomVideoMixer/`. **Giữ nguyên toàn bộ thư mục** khi chuyển máy.
-- Để kiểm thử: `python -m unittest discover -s tests -v`. Cần FFmpeg trong PATH để chạy các bài integration. Workflow Windows chạy các bài kiểm thử trước khi build. Với một tag mới dạng `v1.0.1`, workflow sẽ tạo release và đính kèm zip sau khi build thành công.
+- Để kiểm thử: `python -m unittest discover -s tests -v`. Cần FFmpeg trong PATH để chạy các bài integration. Workflow Windows chạy các bài kiểm thử trước khi build. Với một tag mới dạng `v1.1.0`, workflow sẽ tạo release và đính kèm zip sau khi build thành công.
 
 ## Hướng dẫn sử dụng
 
 ### 1. Chọn source video
 
-- Tab **Tạo video**, nhấn **+ File** để chọn một hoặc nhiều clip (Ctrl/Shift) hoặc **+ Thư mục** để thêm kho source.
+- Mục **Tạo video**, nhấn **+ File** để chọn một hoặc nhiều clip (Ctrl/Shift) hoặc **+ Thư mục** để thêm kho source.
 - Có thể thêm nhiều đường dẫn. Bật quét thư mục con nếu kho có nhiều cấp. File nguồn phổ biến: MP4, MOV, MKV, AVI, WebM, M4V, MTS, TS, WMV.
 - Đường dẫn trùng lặp chỉ quét một lần; file hỏng bị bỏ qua và ghi vào nhật ký. Output phải tách khỏi thư mục nguồn; có thể chọn thư mục con output nhưng sẽ bị loại khỏi lần quét.
 - Nếu chỉ có một source, bật lặp để tạo video dài. Khi đó không thể tránh lặp liền kề.
 
 ### 2. Chọn nhạc
-- Bật **Sử dụng nhạc nền**. Chọn **+ File nhạc** để chọn từng file hoặc nhiều file; **+ Thư mục** để quét kho. Bản portable có thể kéo thả vào bảng nhạc nếu thư viện DND hoạt động.
+- Bật **Dùng nhạc nền**. Chọn **Thêm file** để chọn từng file hoặc nhiều file; **+ Thư mục** để quét kho. Kéo thả file hoặc thư mục vào vùng nhạc; nhấn ▶ để mở bài bằng trình phát mặc định.
 - Sau khi quét, cột Chọn hiển thị ô tích chọn, tên và thời lượng. Click vào cột Chọn để tích/bỏ tích; dùng ô tìm kiếm, chọn hoặc bỏ chọn tất cả kết quả lọc. Chỉ bài đã tích mới xuất.
 - MP3, WAV, FLAC, M4A, AAC, OGG, OPUS và một số định dạng khác được hỗ trợ tùy FFmpeg.
 - Nhạc mới thêm được chọn mặc định; bỏ chọn những bài không cần. Tắt nhạc nền để xuất không nhạc.
@@ -73,7 +73,7 @@ Mặc định 1080p 30 FPS. Original lấy kích thước/FPS của source đầ
 - Xuất tuần tự 1 video/lần. Bạn có thể thu nhỏ cửa sổ hoặc làm việc khác trong lúc xuất. Không tắt máy hay đóng app khi đang xuất.
 
 ### 7. Cài đặt, preset, lịch sử
-- Light / Dark / System theo Windows, 6 màu chủ đạo. Mặc định System. Giao diện tiếng Việt; các tên mode tiếng Anh có chú thích.
+- Light / Dark / System theo Windows, 6 màu chủ đạo. Mặc định Dark (tím neon); giữ chế độ đã lưu ở bản cũ. Giao diện tiếng Việt; các tên mode tiếng Anh có chú thích. Nút Giao diện ở góc phải cho phép đổi nhanh giữa tối, sáng và hệ thống.
 - Tự động lưu cấu hình mới nhất và danh sách nhạc được chọn, tùy chỉnh thông báo, cache, lịch sử.
 - Tab Preset: lưu bộ cài đặt theo kênh, sau đó chọn Áp dụng.
 - Tab Lịch sử: xem / mở video đã hoàn thành. Xóa lịch sử không xóa video.
@@ -102,3 +102,6 @@ Mặc định 1080p 30 FPS. Original lấy kích thước/FPS của source đầ
 
 ## Privacy
 Mọi xử lý diễn ra cục bộ. Chỉ bước thiết lập FFmpeg hoặc build dependency cần kết nối mạng. Không tự gửi nhật ký, source, file thành phẩm hoặc thông tin máy ra ngoài.
+
+### Nâng cấp từ v1.0.x
+Giải nén ZIP mới vào một thư mục riêng. Sao chép thư mục `data` (nếu có) và `bin` từ bản cũ sang thư mục có EXE mới để giữ cài đặt, preset, lịch sử và FFmpeg. Không sao chép EXE hay thư mục `_internal` cũ. Có thể xóa cache cũ trong Cài đặt nếu cần.

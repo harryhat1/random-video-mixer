@@ -4,9 +4,10 @@ import hashlib, json, math, os, random, re, shutil, subprocess, tempfile, thread
 from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
+from statistics import median
 from pathlib import Path
 
-VERSION="1.1.0"
+VERSION="1.1.1"
 VIDEO_EXT={".mp4",".mov",".mkv",".avi",".webm",".m4v",".mts",".m2ts",".ts",".wmv"}
 AUDIO_EXT={".mp3",".wav",".flac",".m4a",".aac",".ogg",".opus",".wma",".aiff"}
 BASE=Path(__import__("sys").executable).parent if getattr(__import__("sys"),"frozen",False) else Path(__file__).resolve().parents[1]
@@ -111,6 +112,98 @@ class Job:
     output: Path
     segments: list[Segment]
 
+
+class QueueTiming:
+    """Estimate a sequential queue using measured progress and completed jobs.
+
+    All timestamps are monotonic seconds. Paused time is excluded from rate
+    estimates but included in the actual elapsed time displayed to the user.
+    No estimate is invented before a usable sample exists.
+    """
+    def __init__(self, durations, now):
+        self.durations={i:max(.01,float(n)) for i,n in durations.items()}
+        self.started=now; self.ended=None; self.finished=set()
+        self.active=None; self.job_started=None; self.attempt_started=None
+        self.encoder=None; self.progress=0.; self.samples=[]
+        self.paused_since=None; self.paused_total=0.
+
+    def clock(self,now):
+        paused=self.paused_total+(max(0.,now-self.paused_since) if self.paused_since is not None else 0.)
+        return now-paused
+
+    def elapsed(self,now):
+        return max(0.,(self.ended if self.ended is not None else now)-self.started)
+
+    def set_paused(self,on,now):
+        if on and self.paused_since is None:
+            self.paused_since=now
+        elif not on and self.paused_since is not None:
+            self.paused_total+=max(0.,now-self.paused_since); self.paused_since=None
+
+    def begin(self,i,now):
+        self.active=i; self.job_started=now; self.attempt_started=self.clock(now)
+        self.encoder=None; self.progress=0.
+
+    def method(self,i,encoder,now):
+        if self.active!=i: return
+        # A fallback starts a fresh encoding attempt; do not retain old progress.
+        if self.encoder!=encoder:
+            self.encoder=encoder; self.attempt_started=self.clock(now); self.progress=0.
+
+    def step(self,i,progress):
+        if self.active==i:
+            self.progress=max(self.progress,min(.99,max(0.,float(progress))))
+
+    def complete(self,i,now,success):
+        actual=max(0.,now-self.job_started) if self.active==i else 0.
+        if self.active==i:
+            if success and self.encoder and self.attempt_started is not None:
+                active=max(.01,self.clock(now)-self.attempt_started)
+                self.samples.append((self.encoder,active/self.durations[i]))
+                self.samples=self.samples[-12:]
+            self.active=None; self.job_started=None; self.attempt_started=None
+            self.encoder=None; self.progress=0.
+        self.finished.add(i)
+        return actual
+
+    def finish(self,now):
+        self.set_paused(False,now); self.ended=now
+
+    def forecast(self,now):
+        """Return (remaining seconds or None, {row: (estimated runtime, finish offset)})."""
+        if self.ended is not None: return 0.,{}
+        recent=[r for enc,r in self.samples if self.encoder is None or enc==self.encoder][-4:]
+        prior=median(recent) if recent else None
+        current_rate=None
+        if self.active is not None:
+            d=self.durations[self.active]
+            active=max(0.,self.clock(now)-self.attempt_started)
+            if self.progress>=.05 and active>=1.:
+                current_rate=active/(d*self.progress)
+                if prior is not None:
+                    # As progress grows, rely increasingly on this job (cache and
+                    # encoding speeds can differ greatly among videos).
+                    weight=min(1.,self.progress*2)
+                    current_rate=weight*current_rate+(1-weight)*prior
+            else:
+                current_rate=prior
+        general=median([r for _,r in self.samples][-4:]) if self.samples else None
+        future_rate=current_rate if current_rate is not None else general
+        rows={}; cumulative=0.
+        for i,d in self.durations.items():
+            if i in self.finished: continue
+            if i==self.active:
+                rem=None if current_rate is None else max(.1,d*(1-self.progress)*current_rate)
+                elapsed=max(0.,now-self.job_started)
+                estimate=None if rem is None else elapsed+rem
+            else:
+                rem=None if future_rate is None else max(.1,d*future_rate)
+                estimate=rem
+            cumulative=None if cumulative is None or rem is None else cumulative+rem
+            rows[i]=(estimate,cumulative)
+        return cumulative,rows
+
+
 def safe_name(name):
     name=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",name).strip(" .")[:150].rstrip(" .") or "Video"
     if name.split(".")[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}: name="_"+name
@@ -210,14 +303,18 @@ def concat_file(path, files):
     path.write_text("ffconcat version 1.0\n"+"".join("file "+escaped(p)+"\n" for p in files),encoding="utf-8")
 
 class Engine:
-    def __init__(self, cache_dir, cancel=None, pause=None, log=lambda s:None):
+    def __init__(self, cache_dir, cancel=None, pause=None, log=lambda s:None, pause_changed=lambda on:None):
         self.cache=Path(cache_dir); self.cache.mkdir(parents=True,exist_ok=True)
         self.cancel=cancel or threading.Event(); self.pause=pause or threading.Event()
-        self.log=log; self.gpu=None; self.checked_gpu=False
+        self.log=log; self.pause_changed=pause_changed; self.gpu=None; self.checked_gpu=False
 
     def checkpoint(self):
-        while self.pause.is_set():
-            if self.cancel.wait(.1): raise Cancelled("Đã dừng.")
+        if self.pause.is_set():
+            self.pause_changed(True)
+            try:
+                while self.pause.is_set():
+                    if self.cancel.wait(.1): raise Cancelled("Đã dừng.")
+            finally: self.pause_changed(False)
         if self.cancel.is_set(): raise Cancelled("Đã dừng.")
 
     def run(self, args, seconds, progress=lambda x:None):
@@ -288,20 +385,20 @@ class Engine:
         finally: tmp.unlink(missing_ok=True)
         return dest
 
-    def render(self,job,cfg,progress=lambda x:None):
+    def render(self,job,cfg,progress=lambda x:None,on_encoder=lambda name:None):
         try:
-            return self._render(job,cfg,progress)
+            return self._render(job,cfg,progress,on_encoder)
         except Cancelled:
             raise
         except MixerError as ex:
             if cfg["method"]=="Auto" and fast_compatible(cfg,[s.clip for s in job.segments]) and not job.output.exists():
                 self.log(f"Fast Mix gặp lỗi ({ex}). Thử lại bằng CPU.")
-                return self._render(job,dict(cfg,method="CPU Render"),progress)
+                return self._render(job,dict(cfg,method="CPU Render"),progress,on_encoder)
             raise
 
-    def _render(self,job,cfg,progress=lambda x:None):
+    def _render(self,job,cfg,progress=lambda x:None,on_encoder=lambda name:None):
         self.checkpoint()
-        clips=[s.clip for s in job.segments]; encoder=self.choose(cfg,clips)
+        clips=[s.clip for s in job.segments]; encoder=self.choose(cfg,clips); on_encoder(encoder)
         self.log(f"{job.output.name}: {encoder} — "+("source tương thích, không mã hóa lại" if encoder=="copy" else "chuẩn hóa khung hình trước khi ghép"))
         shape=dimensions(cfg,clips)
         job.output.parent.mkdir(parents=True,exist_ok=True)
@@ -316,7 +413,7 @@ class Engine:
                     if encoder not in ("copy","libx264") and cfg["method"]=="Auto" and not isinstance(__import__("sys").exc_info()[1],Cancelled):
                         self.log("GPU không xử lý được source này. Chuyển toàn bộ job sang CPU.")
                         cpu=dict(cfg,method="CPU Render")
-                        return self.render(job,cpu,progress)
+                        return self.render(job,cpu,progress,on_encoder)
                     raise
                 files.append(p)
             concat=work/"list.ffconcat"; concat_file(concat,files)

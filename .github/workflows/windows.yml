@@ -1,0 +1,65 @@
+name: Build Windows portable
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish portable ZIP to GitHub Releases"
+        type: boolean
+        default: false
+      tag:
+        description: "Release version (e.g. v1.0.0)"
+        type: string
+        default: v1.0.0
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install and validate FFmpeg
+        shell: pwsh
+        run: |
+          ./Setup-FFmpeg.ps1
+          ./bin/ffmpeg.exe -version
+          ./bin/ffprobe.exe -version
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $PWD 'bin')
+      - name: Run engine tests
+        run: python -m unittest discover -s tests -v
+      - name: Build portable executable
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -Python python
+      - name: Package portable
+        shell: pwsh
+        run: Compress-Archive -Path dist/RandomVideoMixer -DestinationPath RandomVideoMixer-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RandomVideoMixer-Windows
+          path: RandomVideoMixer-Windows.zip
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: RandomVideoMixer-Windows
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version"; exit 1; }
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" RandomVideoMixer-Windows.zip --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" RandomVideoMixer-Windows.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Random Video Mixer $RELEASE_TAG" --generate-notes
+          fi

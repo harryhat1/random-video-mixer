@@ -29,4 +29,6 @@ if (Test-Path -LiteralPath $preview) {
     Remove-Item -LiteralPath $preview
 }
 Remove-Item -LiteralPath $smoke
+$previewNoMusic = Join-Path (Resolve-Path $dest).Path "gui-smoke-no-music.png"
+if (Test-Path -LiteralPath $previewNoMusic) { Remove-Item -LiteralPath $previewNoMusic }
 Write-Host "Ready: $dest/RandomVideoMixer.exe"

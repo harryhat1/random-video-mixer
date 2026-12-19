@@ -32,6 +32,33 @@ class PlannerTests(unittest.TestCase):
     def test_single_source_repeat(self):
         j=e.plan_jobs(self.clips[:1],[],config(self.folder),seed=1)[0]
         self.assertEqual(len(j.segments),3)
+    def test_custom_names_without_music(self):
+        cfg=config(self.folder,name_mode="Custom",custom_names="First\n\nBài thứ hai.mp4\n  Third  ",count="8",prefix="01. ",suffix=" (Remix)")
+        jobs=e.plan_jobs(self.clips,[],cfg,seed=1)
+        self.assertEqual([j.output.name for j in jobs],["01. First (Remix).mp4","01. Bài thứ hai (Remix).mp4","01. Third (Remix).mp4"])
+        self.assertTrue(all(j.music is None and j.duration==5 for j in jobs))
+    def test_affix_exact_spacing_and_characters(self):
+        cfg=config(self.folder,name_mode="Custom",custom_names="Tên",prefix="  01_",suffix="~  ")
+        job=e.plan_jobs(self.clips,[],cfg,seed=1)[0]
+        self.assertEqual(job.output.name,"  01_Tên~  .mp4")
+        self.assertEqual(e.safe_name("A/B: C"),"A_B_ C")
+    def test_custom_names_with_music_and_mismatch(self):
+        songs=[e.Clip(self.folder/"A.mp3",4),e.Clip(self.folder/"B.wav",6)]
+        cfg=config(self.folder,use_music=True,duration_mode="music",name_mode="Custom",custom_names="One\nTwo")
+        jobs=e.plan_jobs(self.clips,songs,cfg,seed=1)
+        self.assertEqual([(j.music,j.duration,j.output.name) for j in jobs],[(songs[0],4,"One.mp4"),(songs[1],6,"Two.mp4")])
+        with self.assertRaises(e.MixerError): e.output_specs(songs,{**cfg,"custom_names":"Only one"})
+        with self.assertRaises(e.MixerError): e.output_specs([],{**cfg,"use_music":False,"custom_names":"\n  "})
+    def test_auto_count_and_duplicate_names(self):
+        jobs=e.plan_jobs(self.clips,[],config(self.folder,count="3",name_mode="Auto",prefix="Mix "),seed=1)
+        self.assertEqual([j.output.name for j in jobs],["Mix Video_001.mp4","Mix Video_002.mp4","Mix Video_003.mp4"])
+        jobs=e.plan_jobs(self.clips,[],config(self.folder,name_mode="Custom",custom_names="Name\nName"),seed=1)
+        self.assertEqual([j.output.name for j in jobs],["Name.mp4","Name_01.mp4"])
+    def test_migrate_legacy_settings(self):
+        cfg=e.normalize_config({"use_music":False,"naming":"Prefix","prefix":"Intro ","suffix":"Unused","theme":"Light","accent":"Teal"})
+        self.assertEqual((cfg["name_mode"],cfg["prefix"],cfg["suffix"],cfg["theme"],cfg["accent"]),("Auto","Intro ","","Light","Emerald"))
+        self.assertEqual(cfg["duration_mode"],"custom")
+        self.assertEqual(e.normalize_config({**cfg,"accent":"Blue"})["accent"],"Blue")
     def test_settings_unicode(self):
         p=self.folder/"settings.json"; e.save_json(p,{"t":"nhạc đêm"})
         self.assertEqual(e.load_json(p,{})["t"],"nhạc đêm")
@@ -116,6 +143,16 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(e.fast_compatible(config(self.out,resolution="Original",fps="Original"),self.clips))
         _,clip,result=self.run_job(method="Fast Mix")
         self.assertEqual(result,"copy"); self.assertFalse(clip.audio)
+    def test_batch_custom_names_no_music(self):
+        cfg=config(self.out,resolution="Original",fps="Original",method="CPU Render",name_mode="Custom",custom_names="One\nTwo",prefix="Mix ",suffix=" (HD)")
+        jobs=e.plan_jobs(self.clips,[],cfg,seed=2)
+        for job in jobs:
+            self.eng.render(job,cfg)
+            self.assertTrue(job.output.is_file())
+            clip=e.probe(job.output)
+            self.assertFalse(clip.audio)
+            self.assertLess(abs(clip.duration-5),.12)
+        self.assertEqual([j.output.name for j in jobs],["Mix One (HD).mp4","Mix Two (HD).mp4"])
     def test_music_duration(self):
         job,clip,result=self.run_job(method="CPU Render",use_music=True,duration_mode="music")
         self.assertTrue(clip.audio); self.assertEqual(job.output.name,"Bài nhạc.mp4")

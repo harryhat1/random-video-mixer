@@ -7,18 +7,35 @@ from fractions import Fraction
 from statistics import median
 from pathlib import Path
 
-VERSION="1.1.1"
+VERSION="1.2.0"
 VIDEO_EXT={".mp4",".mov",".mkv",".avi",".webm",".m4v",".mts",".m2ts",".ts",".wmv"}
 AUDIO_EXT={".mp3",".wav",".flac",".m4a",".aac",".ogg",".opus",".wma",".aiff"}
 BASE=Path(__import__("sys").executable).parent if getattr(__import__("sys"),"frozen",False) else Path(__file__).resolve().parents[1]
 DEFAULTS=dict(source=[], music=[], selected=[], output="", recursive=True, use_music=True,
               duration_mode="music", hours="0", minutes="3", seconds="0", count="1",
               random_mode="Smart", repeat=True, mute=True, short_music="Loop", resolution="1080p",
-              fps="30", method="Auto", naming="Original", prefix="", suffix="", theme="Dark",
-              accent="Purple", autosave=True, restore_music=True, save_history=True, save_usage=True,
+              fps="30", method="Auto", name_mode="Music", custom_names="", prefix="", suffix="", theme="Dark",
+              accent="Emerald", autosave=True, restore_music=True, save_history=True, save_usage=True,
               notify=True, cache=True, geometry="1320x850", source_volume="30", music_volume="100")
 class MixerError(RuntimeError): pass
 class Cancelled(MixerError): pass
+
+def normalize_config(raw):
+    """Upgrade older settings/presets without applying previously inactive affixes."""
+    raw=raw if isinstance(raw,dict) else {}
+    cfg={**DEFAULTS,**raw}
+    if "name_mode" not in raw:
+        rule=raw.get("naming","Original")
+        cfg["name_mode"]="Auto" if rule=="Number" else "Music"
+        if rule not in ("Prefix","Both"): cfg["prefix"]=""
+        if rule not in ("Suffix","Both"): cfg["suffix"]=""
+        cfg["accent"]="Emerald"
+    cfg.pop("naming",None)
+    if not cfg["use_music"]:
+        cfg["duration_mode"]="custom"
+        if cfg["name_mode"]=="Music": cfg["name_mode"]="Auto"
+    if cfg["name_mode"] not in ("Music","Auto","Custom"): cfg["name_mode"]="Music" if cfg["use_music"] else "Auto"
+    return cfg
 
 def load_json(path, default):
     try:
@@ -205,8 +222,9 @@ class QueueTiming:
 
 
 def safe_name(name):
-    name=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",name).strip(" .")[:150].rstrip(" .") or "Video"
-    if name.split(".")[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}: name="_"+name
+    name=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",name)[:150]
+    if not name.strip(" ."): name="Video"
+    if name.split(".")[0].strip(" .").upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}: name="_"+name
     return name
 
 def unique_path(folder, stem, reserved):
@@ -227,52 +245,83 @@ def duration_value(cfg):
         return n
     except (ValueError,TypeError,KeyError): raise MixerError("Thời lượng phải lớn hơn 0, tối đa 24 giờ; phút/giây từ 0–59.")
 
+def custom_names(text):
+    names=[]
+    for line in str(text).splitlines():
+        name=line.strip()
+        if name.lower().endswith(".mp4"): name=name[:-4].rstrip()
+        if name: names.append(name)
+    return names
+
+def output_specs(songs,cfg):
+    """Shared naming and duration rules for previews and actual planning."""
+    cfg=normalize_config(cfg)
+    use_music=cfg["use_music"]
+    if use_music and not songs: raise MixerError("Hãy chọn ít nhất một bài nhạc hoặc tắt nhạc nền.")
+    tracks=list(songs) if use_music else [None]
+    mode=cfg["name_mode"]
+    if mode=="Custom":
+        names=custom_names(cfg["custom_names"])
+        if not names: raise MixerError("Nhập ít nhất một tên video (mỗi dòng một tên).")
+        if len(names)>10000: raise MixerError("Tối đa 10.000 video mỗi batch.")
+        if use_music and len(names)!=len(tracks):
+            raise MixerError(f"Cần {len(tracks)} tên cho {len(tracks)} bài nhạc đã chọn; hiện có {len(names)} tên.")
+        pairs=zip(tracks if use_music else [None]*len(names),names)
+    else:
+        try:
+            count=int(cfg["count"])
+            if not 1<=count<=1000: raise ValueError
+        except (ValueError,TypeError): raise MixerError("Số video / phiên bản phải từ 1 đến 1000.")
+        if len(tracks)*count>10000: raise MixerError("Tối đa 10.000 video mỗi batch.")
+        pairs=[]
+        for song in tracks:
+            for n in range(count):
+                if mode=="Music" and song:
+                    stem=song.path.stem+(f"_{n+1:02d}" if count>1 else "")
+                else:
+                    stem=f"Video_{len(pairs)+1:03d}"
+                pairs.append((song,stem))
+    specs=[]
+    for song,stem in pairs:
+        duration=song.duration if song and cfg["duration_mode"]=="music" else duration_value(cfg)
+        if not math.isfinite(duration) or duration<=0 or duration>86400: raise MixerError("Thời lượng không hợp lệ (tối đa 24 giờ).")
+        specs.append((song,duration,safe_name(str(cfg["prefix"])+stem+str(cfg["suffix"]))))
+    return specs
+
 def plan_jobs(clips, songs, cfg, usage=None, seed=None):
+    cfg=normalize_config(cfg)
     if not clips: raise MixerError("Không có video source hợp lệ.")
-    if cfg.get("use_music") and not songs: raise MixerError("Hãy chọn ít nhất một bài nhạc hoặc tắt nhạc nền.")
     if not cfg.get("output"): raise MixerError("Hãy chọn thư mục xuất.")
     folder=Path(cfg["output"]).resolve()
     if folder.exists() and not folder.is_dir(): raise MixerError("Đường dẫn xuất không phải thư mục.")
-    try: count=int(cfg["count"]); assert 1<=count<=1000
-    except (ValueError,TypeError,AssertionError): raise MixerError("Số phiên bản phải từ 1 đến 1000.")
-    tracks=songs if cfg["use_music"] else [None]
-    if len(tracks)*count>10000: raise MixerError("Tối đa 10.000 video mỗi batch.")
+    specs=output_specs(songs,cfg)
     rng=random.Random(seed); used=Counter(usage or {}); reserved=set(); jobs=[]; global_pool=[]
     mode=cfg["random_mode"]; last=None
-    for song in tracks:
-        for n in range(count):
-            target=song.duration if song and cfg["duration_mode"]=="music" else duration_value(cfg)
-            if not math.isfinite(target) or target<=0 or target>86400: raise MixerError("Thời lượng không hợp lệ (tối đa 24 giờ).")
-            pool=global_pool if mode=="Unique" else []
-            if mode=="Unique" and not jobs: pool.extend(clips)
-            elif mode!="Unique": pool.extend(clips)
-            remaining=target; segs=[]
-            while remaining>1e-6:
-                if not pool:
-                    if not cfg["repeat"]: raise MixerError("Không đủ source để hoàn thành batch. Bật cho phép lặp hoặc thêm source.")
-                    pool.extend(clips)
-                candidates=[c for c in pool if c.path!=last]
-                if not candidates:
-                    # Avoid boundary repeats where another source can be chosen from a renewed cycle.
-                    if len(clips)>1 and len(pool)==1 and cfg["repeat"]:
-                        other=[c for c in clips if c.path!=last and c not in pool]
-                        if other and mode!="Unique":
-                            pool.extend(other); candidates=other
-                    if not candidates: candidates=pool[:]
-                if mode=="Smart":
-                    low=min(used[str(c.path)] for c in candidates)
-                    candidates=[c for c in candidates if used[str(c.path)]==low]
-                c=rng.choice(candidates); pool.remove(c)
-                d=min(remaining,c.duration)
-                segs.append(Segment(c,d)); remaining-=d; used[str(c.path)]+=1; last=c.path
-                if len(segs)>100000: raise MixerError("Có quá nhiều đoạn video trong một thành phẩm.")
-            stem=song.path.stem if song else f"Video_{n+1:03d}"
-            if song and count>1: stem+=f"_{n+1:02d}"
-            rule=cfg["naming"]
-            if rule in ("Prefix","Both") and cfg["prefix"].strip(): stem=cfg["prefix"].strip()+" - "+stem
-            if rule in ("Suffix","Both") and cfg["suffix"].strip(): stem+=" - "+cfg["suffix"].strip()
-            if rule=="Number": stem=f"{len(jobs)+1:03d} - "+stem
-            jobs.append(Job(song,target,unique_path(folder,safe_name(stem),reserved),segs))
+    for song,target,stem in specs:
+        pool=global_pool if mode=="Unique" else []
+        if mode=="Unique" and not jobs: pool.extend(clips)
+        elif mode!="Unique": pool.extend(clips)
+        remaining=target; segs=[]
+        while remaining>1e-6:
+            if not pool:
+                if not cfg["repeat"]: raise MixerError("Không đủ source để hoàn thành batch. Bật cho phép lặp hoặc thêm source.")
+                pool.extend(clips)
+            candidates=[c for c in pool if c.path!=last]
+            if not candidates:
+                # Avoid boundary repeats where another source can be chosen from a renewed cycle.
+                if len(clips)>1 and len(pool)==1 and cfg["repeat"]:
+                    other=[c for c in clips if c.path!=last and c not in pool]
+                    if other and mode!="Unique":
+                        pool.extend(other); candidates=other
+                if not candidates: candidates=pool[:]
+            if mode=="Smart":
+                low=min(used[str(c.path)] for c in candidates)
+                candidates=[c for c in candidates if used[str(c.path)]==low]
+            c=rng.choice(candidates); pool.remove(c)
+            d=min(remaining,c.duration)
+            segs.append(Segment(c,d)); remaining-=d; used[str(c.path)]+=1; last=c.path
+            if len(segs)>100000: raise MixerError("Có quá nhiều đoạn video trong một thành phẩm.")
+        jobs.append(Job(song,target,unique_path(folder,stem,reserved),segs))
     return jobs
 
 def dimensions(cfg, clips):

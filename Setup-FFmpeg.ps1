@@ -11,7 +11,13 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) ('rvm-ffmpeg-' + [guid]::New
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $zip = Join-Path $work 'ffmpeg.zip'
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip -TimeoutSec 120
+    } catch {
+        Write-Warning "Gyan.dev download unavailable; trying FFmpeg-Builds on GitHub."
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip' -OutFile $zip -TimeoutSec 180
+    }
     Expand-Archive -LiteralPath $zip -DestinationPath $work
     $ff = Get-ChildItem -LiteralPath $work -Filter ffmpeg.exe -Recurse | Select-Object -First 1
     $fp = Get-ChildItem -LiteralPath $work -Filter ffprobe.exe -Recurse | Select-Object -First 1

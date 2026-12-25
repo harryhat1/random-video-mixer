@@ -1,6 +1,6 @@
 # Random Video Mixer — v1.3.0
 
-**v1.3.0:** Thêm tùy chọn khi video khác tỷ lệ khung (ví dụ 21:9 vào khung 16:9): Viền đen, Cắt đầy khung hoặc Nền mờ. Hoàn tất file bằng đổi tên thay vì sao chép, giảm dung lượng ổ đĩa cần khi xuất và nhanh hơn với video dài.
+**v1.3.0:** Thêm tùy chọn khi video khác tỷ lệ khung (ví dụ 21:9 vào khung 16:9): Viền đen, Cắt đầy khung hoặc Nền mờ. Hoàn tất file bằng đổi tên thay vì sao chép, giảm dung lượng ổ đĩa cần khi xuất và nhanh hơn với video dài. Lăn chuột trên menu và ô số chỉ cuộn trang, không còn đổi nhầm cài đặt; click để mở menu rồi chọn.
 
 **v1.2.0:** Giao diện Emerald xanh lá, bố cục bốn thẻ đơn giản, tùy chọn nâng cao thu gọn, tổng quan và nút xuất luôn nhìn thấy. Tắt nhạc nền sẽ khóa toàn bộ phần nhạc mà vẫn giữ danh sách; có thể xuất theo số lượng hoặc nhập tên hàng loạt, xem trước tên, thêm tiền/hậu tố đúng từng ký tự.
 

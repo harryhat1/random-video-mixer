@@ -1,4 +1,6 @@
-# Random Video Mixer — v1.2.0
+# Random Video Mixer — v1.3.0
+
+**v1.3.0:** Thêm tùy chọn khi video khác tỷ lệ khung (ví dụ 21:9 vào khung 16:9): Viền đen, Cắt đầy khung hoặc Nền mờ. Hoàn tất file bằng đổi tên thay vì sao chép, giảm dung lượng ổ đĩa cần khi xuất và nhanh hơn với video dài.
 
 **v1.2.0:** Giao diện Emerald xanh lá, bố cục bốn thẻ đơn giản, tùy chọn nâng cao thu gọn, tổng quan và nút xuất luôn nhìn thấy. Tắt nhạc nền sẽ khóa toàn bộ phần nhạc mà vẫn giữ danh sách; có thể xuất theo số lượng hoặc nhập tên hàng loạt, xem trước tên, thêm tiền/hậu tố đúng từng ký tự.
 
@@ -10,7 +12,7 @@
 
 ## Cài đặt bản portable (Windows 10/11 64-bit)
 
-1. Vào **Releases** của repository, tải `RandomVideoMixer-Windows.zip` nếu đã có release. Nếu chưa có, vào **Actions → Build Windows portable → Run workflow**, chọn `main`. Nếu muốn tạo release, tích publish và nhập tag `v1.2.0`. Sau khi build chạy thành công, mở lượt chạy đó và tải artifact `RandomVideoMixer-Windows`. Giải nén cho đến khi thấy thư mục chứa `RandomVideoMixer.exe`.
+1. Vào **Releases** của repository, tải `RandomVideoMixer-Windows.zip` nếu đã có release. Nếu chưa có, vào **Actions → Build Windows portable → Run workflow**, chọn `main`. Nếu muốn tạo release, tích publish và nhập tag `v1.3.0`. Sau khi build chạy thành công, mở lượt chạy đó và tải artifact `RandomVideoMixer-Windows`. Giải nén cho đến khi thấy thư mục chứa `RandomVideoMixer.exe`.
 2. Chạy `Setup-FFmpeg.bat` **một lần** để tải FFmpeg + FFprobe về thư mục `bin`. Cần Internet cho bước tải. Không cần quyền admin. Nếu đã cài FFmpeg trong PATH, có thể bỏ qua.
 3. Mở `RandomVideoMixer.exe`. Từ đây xử lý video offline. Trong tab Giới thiệu, chọn Kiểm tra FFmpeg/GPU để xác minh.
 
@@ -22,7 +24,7 @@
 - Giải nén hoặc clone repository. Chạy `Setup-FFmpeg.bat`, sau đó `Run-Source.bat` hoặc `py -3 main.py`.
 - Cài giao diện Qt: `py -3 -m pip install PySide6-Essentials==6.8.3` (Run-Source.bat sẽ tự cài nếu thiếu). Kéo thả đã tích hợp sẵn.
 - Để tự build exe portable: chạy `Build-Windows.bat`. Script cài build dependency và gọi PyInstaller. Thành phẩm trong `dist/RandomVideoMixer/`. **Giữ nguyên toàn bộ thư mục** khi chuyển máy.
-- Để kiểm thử: `python -m unittest discover -s tests -v`. Cần FFmpeg trong PATH để chạy các bài integration. Workflow Windows chạy các bài kiểm thử trước khi build. Với một tag mới dạng `v1.2.0`, workflow sẽ tạo release và đính kèm zip sau khi build thành công.
+- Để kiểm thử: `python -m unittest discover -s tests -v`. Cần FFmpeg trong PATH để chạy các bài integration. Workflow Windows chạy các bài kiểm thử trước khi build. Với một tag mới dạng `v1.3.0`, workflow sẽ tạo release và đính kèm zip sau khi build thành công.
 
 ## Hướng dẫn sử dụng
 
@@ -65,7 +67,17 @@
 | GPU Render | Chọn NVIDIA NVENC, AMD AMF hoặc Intel Quick Sync hoạt động. Render bằng phần cứng, phù hợp khi source khác thông số. Nếu không hỗ trợ, chọn Auto. |
 | CPU Render | Dùng libx264, CRF 18, preset veryfast; tương thích rộng hơn, thường chậm hơn. |
 
-Mặc định 1080p 30 FPS. Original lấy kích thước/FPS của source đầu tiên được chọn trong job; khi render, các clip khác được chuẩn hóa bằng scale/pad giữ tỷ lệ, không crop giãn hình. Các preset 720p–4K dùng tỉ lệ 16:9. Cache chuẩn hóa theo đường dẫn, kích thước file, thời gian sửa file, cấu hình và bộ mã hóa; có thể tắt trong Tùy chọn nâng cao hoặc xóa trong Cài đặt. Cache cần dung lượng ổ đĩa.
+Mặc định 1080p 30 FPS. Original lấy kích thước/FPS của source đầu tiên được chọn trong job; khi render, các clip khác được chuẩn hóa theo tùy chọn khung hình bên dưới, không bao giờ kéo giãn méo hình. Các preset 720p–4K dùng tỉ lệ 16:9. Cache chuẩn hóa theo đường dẫn, kích thước file, thời gian sửa file, cấu hình và bộ mã hóa; có thể tắt trong Tùy chọn nâng cao hoặc xóa trong Cài đặt. Cache cần dung lượng ổ đĩa.
+
+**Khi video khác tỷ lệ khung** (trong thẻ Cấu hình video), ví dụ source 21:9 xuất ra 1080p 16:9:
+
+| Tùy chọn | Kết quả |
+|---|---|
+| Viền đen (mặc định) | Giữ trọn hình, phần dư là viền đen. |
+| Cắt đầy khung | Phóng to kín khung, cắt phần thừa ở rìa (21:9 mất khoảng 1/4 chiều ngang). |
+| Nền mờ | Giữ trọn hình, phần dư là chính hình đó phóng to và làm mờ. Render chậm hơn. |
+
+Muốn giữ nguyên 21:9, chọn độ phân giải Gốc và chỉ dùng source cùng tỷ lệ.
 
 ### 6. Đặt tên và xuất video
 

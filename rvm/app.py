@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, QSize
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPalette, QIcon, QPixmap, QPainter, QPen, QPolygonF
-from PySide6.QtCore import QPointF
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPalette, QIcon, QPixmap, QPainter, QPen, QPolygonF, QWheelEvent
+from PySide6.QtCore import QPoint, QPointF
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QCheckBox,
     QRadioButton, QButtonGroup, QComboBox, QLineEdit, QSpinBox, QSlider, QGroupBox,
@@ -129,6 +129,13 @@ def row(container, spacing=8):
 def wrapped(text="", role="muted"):
     w=label(text,role); w.setWordWrap(True); return w
 
+class ComboBox(QComboBox):
+    """Changes only through its opened menu; the wheel scrolls the page instead."""
+    def wheelEvent(self,event): event.ignore()
+
+class SpinBox(QSpinBox):
+    def wheelEvent(self,event): event.ignore()
+
 class DropFrame(QFrame):
     def __init__(self, callback):
         super().__init__()
@@ -211,7 +218,7 @@ class App(QMainWindow):
         w=QCheckBox(text); w.setChecked(bool(self.cfg[key])); self.controls[key]=w
         w.toggled.connect(lambda value,k=key:self.changed(k,value)); return w
     def combo(self,key,choices):
-        w=QComboBox()
+        w=ComboBox()
         for item in choices:
             data,text=(item,item) if isinstance(item,str) else item
             w.addItem(text,data)
@@ -222,7 +229,7 @@ class App(QMainWindow):
         w=QLineEdit(str(self.cfg[key])); w.setPlaceholderText(placeholder); self.controls[key]=w
         w.textChanged.connect(lambda value,k=key:self.changed(k,value)); return w
     def spin(self,key,lo,hi):
-        w=QSpinBox(); w.setRange(lo,hi)
+        w=SpinBox(); w.setRange(lo,hi)
         try: w.setValue(int(self.cfg[key]))
         except (TypeError,ValueError): w.setValue(lo)
         w.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -987,6 +994,19 @@ def smoke_test(result_path):
             w.controls["theme"].setCurrentIndex(w.controls["theme"].findData("Dark"))
             w.controls["method"].setCurrentIndex(w.controls["method"].findData("Auto"))
             w.navigate(0)
+            # The wheel over a closed menu or number box must not change values.
+            w.toggle_advanced(); qt.processEvents()
+            def wheel(widget,delta=-120):
+                pos=QPointF(widget.rect().center())
+                event=QWheelEvent(pos,QPointF(widget.mapToGlobal(pos.toPoint())),QPoint(),QPoint(0,delta),Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.NoScrollPhase,False)
+                QApplication.sendEvent(widget,event)
+            for c in w.controls.values():
+                if isinstance(c,(QComboBox,QSpinBox)):
+                    read=c.currentIndex if isinstance(c,QComboBox) else c.value
+                    before=read(); c.setFocus()
+                    wheel(c); assert read()==before
+                    wheel(c,120); assert read()==before
+            w.toggle_advanced()
             # Exercise real checkbox selection and totals without probing disk media.
             w.source=[td]; w.refresh_source(); w.source_tree.item(0,0).setText(r"D:\Source\Video-Clips"); w.source_info.setText("1 thư mục nguồn")
             w.tracks={str(Path(td)/name):e.Clip(Path(td)/name,seconds) for name,seconds in [("Midnight Love.mp3",205),("Lost in Dreams.mp3",252),("Ocean Eyes.wav",228),("Night Drive.mp3",306),("Feel the Rhythm.mp3",216),("Summer Memories.mp3",272),("Silent Nights.wav",232),("Deep Emotion.mp3",255)]}
@@ -1038,7 +1058,7 @@ def smoke_test(result_path):
             assert w.queue_tree.item(0,Q_RUNTIME).text()=="00:00:20"
             assert "Tổng thời gian đã chạy: 00:00:20" in w.eta_status.text()
             w.close(); qt.processEvents(); w.style_files.cleanup()
-            result.write_text("PASS: six pages, all themes, saved settings, method descriptions, music selection, no-music mode, custom names, exact affixes, saved names, screenshots, queue encoder fallback and ETA.\n",encoding="utf-8")
+            result.write_text("PASS: six pages, all themes, saved settings, method descriptions, wheel-safe menus, music selection, no-music mode, custom names, exact affixes, saved names, screenshots, queue encoder fallback and ETA.\n",encoding="utf-8")
     except BaseException:
         result.write_text(traceback.format_exc(),encoding="utf-8"); raise
     finally: e.settings_path=original_settings_path

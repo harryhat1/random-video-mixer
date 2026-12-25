@@ -81,6 +81,34 @@ class FrameTests(unittest.TestCase):
             b.unlink(); e.publish(a,b)
             self.assertEqual(b.read_text(),"new"); self.assertFalse(a.exists())
 
+class ProbeCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(); self.root=Path(self.temp.name)
+        self.files=[self.root/f"{i:02}.mp4" for i in range(20)]
+        for p in self.files: p.write_bytes(b"x")
+        self.calls=[]
+    def tearDown(self): self.temp.cleanup()
+    def fake(self,path,kind="video"):
+        self.calls.append(path)
+        if path.name=="03.mp4": raise e.MixerError("bad file")
+        return e.Clip(path,2.5,320,180,30.0,("h264",None,30),True,-90)
+    def test_order_errors_reuse_and_change(self):
+        store=self.root/"probe.json"; seen=[]
+        with patch.object(e,"probe",side_effect=self.fake):
+            clips,bad=e.ProbeCache(store).many(self.files,progress=lambda d,t:seen.append((d,t)))
+            self.assertEqual([c.path for c in clips],[p for p in self.files if p.name!="03.mp4"])
+            self.assertEqual(bad,[(self.files[3],"bad file")]); self.assertEqual(seen[-1],(20,20))
+            self.calls.clear(); again,_=e.ProbeCache(store).many(self.files)
+            self.assertEqual(again,clips); self.assertEqual(self.calls,[self.files[3]])
+            self.files[5].write_bytes(b"changed"); self.calls.clear()
+            e.ProbeCache(store).many(self.files)
+            self.assertEqual(set(self.calls),{self.files[3],self.files[5]})
+    def test_cancel_and_damaged_store(self):
+        store=self.root/"probe.json"; store.write_text('{"version":1,"items":{"video|'+self.files[0].as_posix()+'":5}}')
+        with patch.object(e,"probe",side_effect=self.fake):
+            self.assertEqual(len(e.ProbeCache(store).many(self.files[:2])[0]),2)
+            with self.assertRaises(e.Cancelled): e.ProbeCache().many(self.files,cancelled=lambda:True)
+
 class QueueTimingTests(unittest.TestCase):
     def test_estimate_current_and_later_jobs(self):
         q=e.QueueTiming({0:100,1:200},0)

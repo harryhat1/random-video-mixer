@@ -63,6 +63,24 @@ class PlannerTests(unittest.TestCase):
         p=self.folder/"settings.json"; e.save_json(p,{"t":"nhạc đêm"})
         self.assertEqual(e.load_json(p,{})["t"],"nhạc đêm")
 
+class FrameTests(unittest.TestCase):
+    def test_frame_mode_defaults_and_selection(self):
+        self.assertEqual(e.normalize_config({})["frame_mode"],"Fit")
+        self.assertEqual(e.normalize_config({"frame_mode":"bad"})["frame_mode"],"Fit")
+        def pick(mode,w,h,rot=0): return e.frame_mode_for({"frame_mode":mode},e.Clip(Path("x"),1,w,h,30,rotation=rot),1920,1080)
+        self.assertEqual(pick("Blur",2560,1080),"Blur")
+        self.assertEqual(pick("Fill",2560,1080),"Fill")
+        self.assertEqual(pick("Blur",1280,720),"Fit")
+        self.assertEqual(pick("Fill",1080,1920,-90),"Fit")
+        self.assertEqual(pick("Blur",854,480),"Fill")
+    def test_publish_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as td:
+            a,b=Path(td)/"a",Path(td)/"b"; a.write_text("new"); b.write_text("old")
+            with self.assertRaises(FileExistsError): e.publish(a,b)
+            self.assertEqual(b.read_text(),"old")
+            b.unlink(); e.publish(a,b)
+            self.assertEqual(b.read_text(),"new"); self.assertFalse(a.exists())
+
 class QueueTimingTests(unittest.TestCase):
     def test_estimate_current_and_later_jobs(self):
         q=e.QueueTiming({0:100,1:200},0)
@@ -162,6 +180,23 @@ class IntegrationTests(unittest.TestCase):
     def test_no_music_original_audio(self):
         _,clip,_=self.run_job(method="CPU Render",mute=False)
         self.assertTrue(clip.audio)
+    def test_ultrawide_frame_modes(self):
+        p=self.root/"wide.mp4"
+        self.ff(["-f","lavfi","-i","color=red:s=1280x540:r=30","-t","2","-c:v","libx264","-pix_fmt","yuv420p",str(p)])
+        self.clips=[e.probe(p)]
+        def red(job,y):
+            r=subprocess.run(["ffmpeg","-v","error","-ss","0.5","-i",str(job.output),"-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","-"],check=True,capture_output=True)
+            return r.stdout[(y*1280+640)*3]
+        # One cache for all modes: each must keep its own prepared clip.
+        for mode,filled in (("Fit",False),("Fill",True),("Blur",True)):
+            cfg=config(self.out,resolution="720p",fps="30",method="CPU Render",frame_mode=mode,prefix=mode)
+            job=e.plan_jobs(self.clips,[],cfg,seed=1)[0]; self.eng.render(job,cfg)
+            clip=e.probe(job.output)
+            self.assertEqual((clip.width,clip.height),(1280,720))
+            self.assertLess(abs(clip.duration-5),.12)
+            self.assertGreater(red(job,360),200)
+            for y in (10,709): self.assertEqual(red(job,y)>200,filled,(mode,y))
+        self.assertEqual(len(list(self.out.iterdir())),3)
     def test_mixed_resolutions(self):
         p=self.root/"different.mov"
         self.ff(["-f","lavfi","-i","color=yellow:s=640x360:r=24","-t","1","-c:v","libx264",str(p)])

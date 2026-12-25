@@ -1,22 +1,23 @@
 """Local FFmpeg engine. No network or source modifications."""
 from __future__ import annotations
-import hashlib, json, math, os, random, re, shutil, subprocess, tempfile, threading, time
+import hashlib, json, math, os, random, re, shutil, subprocess, tempfile, threading, time, uuid
 from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 from statistics import median
 from pathlib import Path
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 VIDEO_EXT={".mp4",".mov",".mkv",".avi",".webm",".m4v",".mts",".m2ts",".ts",".wmv"}
 AUDIO_EXT={".mp3",".wav",".flac",".m4a",".aac",".ogg",".opus",".wma",".aiff"}
 BASE=Path(__import__("sys").executable).parent if getattr(__import__("sys"),"frozen",False) else Path(__file__).resolve().parents[1]
 DEFAULTS=dict(source=[], music=[], selected=[], output="", recursive=True, use_music=True,
               duration_mode="music", hours="0", minutes="3", seconds="0", count="1",
               random_mode="Smart", repeat=True, mute=True, short_music="Loop", resolution="1080p",
-              fps="30", method="Auto", name_mode="Music", custom_names="", prefix="", suffix="", theme="Dark",
+              fps="30", frame_mode="Fit", method="Auto", name_mode="Music", custom_names="", prefix="", suffix="", theme="Dark",
               accent="Emerald", autosave=True, restore_music=True, save_history=True, save_usage=True,
               notify=True, cache=True, geometry="1320x850", source_volume="30", music_volume="100")
+FRAME_MODES=("Fit","Fill","Blur")
 class MixerError(RuntimeError): pass
 class Cancelled(MixerError): pass
 
@@ -34,6 +35,7 @@ def normalize_config(raw):
     if not cfg["use_music"]:
         cfg["duration_mode"]="custom"
         if cfg["name_mode"]=="Music": cfg["name_mode"]="Auto"
+    if cfg["frame_mode"] not in FRAME_MODES: cfg["frame_mode"]="Fit"
     if cfg["name_mode"] not in ("Music","Auto","Custom"): cfg["name_mode"]="Music" if cfg["use_music"] else "Auto"
     return cfg
 
@@ -337,6 +339,44 @@ def fast_compatible(cfg, clips):
     return (a.signature and a.signature[0]=="h264" and a.signature[5]=="yuv420p" and bool(a.signature[11])
             and all(c.signature==a.signature and c.rotation==0 and (c.width,c.height)==(w,h) and abs(c.fps-f)<0.001 for c in clips))
 
+def frame_mode_for(cfg, clip, w, h):
+    """Frame handling a clip really needs; clips already in the output ratio need none."""
+    mode=cfg.get("frame_mode","Fit")
+    cw,ch=clip.width,clip.height
+    if abs(clip.rotation)%180==90: cw,ch=ch,cw
+    if mode not in FRAME_MODES or mode=="Fit" or not cw or not ch or cw*h==ch*w: return "Fit"
+    scale=min(w/cw,h/ch)
+    # Only rounding pixels would be left as borders: trimming them beats blurring.
+    if mode=="Blur" and w-cw*scale<=4 and h-ch*scale<=4: return "Fill"
+    return mode
+
+def frame_filter(mode, w, h):
+    fit=f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    if mode=="Fill":
+        return f"scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={w}:{h}"
+    if mode=="Blur":
+        # Blurred at quarter size: same look, far cheaper than a full-size blur.
+        bw,bh=max(16,w//8*2),max(16,h//8*2); radius=max(2,min(bw,bh)//24)
+        return (f"split[rvmbg][rvmfg];[rvmbg]scale={bw}:{bh}:force_original_aspect_ratio=increase:force_divisible_by=2,"
+                f"crop={bw}:{bh},format=yuv420p,boxblur=lr={radius}:lp=2:cr={max(1,radius//2)}:cp=2,scale={w}:{h},setsar=1[rvmb];"
+                f"[rvmfg]{fit},setsar=1[rvmf];[rvmb][rvmf]overlay=(W-w)/2:(H-h)/2")
+    return f"{fit},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+
+def publish(src, dest):
+    """Give a finished file its final name without copying and never overwriting."""
+    if os.name=="nt":
+        os.rename(src,dest); return  # Windows refuses when dest exists.
+    try: os.link(src,dest)
+    except FileExistsError: raise
+    except OSError:
+        # File systems without hard links: exclusive copy.
+        with open(dest,"xb") as out:
+            try:
+                with open(src,"rb") as inp: shutil.copyfileobj(inp,out,1024*1024)
+            except BaseException:
+                out.close(); Path(dest).unlink(missing_ok=True); raise
+    Path(src).unlink(missing_ok=True)
+
 def test_encoder(name):
     try:
         r=subprocess.run([exe("ffmpeg"),"-hide_banner","-v","error","-f","lavfi","-i","color=c=black:s=320x240:r=30","-frames:v","3","-c:v",name,"-pix_fmt","yuv420p","-f","null","-"],capture_output=True,timeout=15,**creation())
@@ -412,7 +452,10 @@ class Engine:
         cut=seg.duration<c.duration-.0001
         # A partial rendered segment is re-encoded to the nearest output frame.
         d=c.duration if encoder=="copy" else math.ceil(seg.duration*fps-1e-7)/fps
-        key=hashlib.sha256(repr((str(c.path),st.st_mtime_ns,st.st_size,encoder,shape,cfg["mute"],round(d,6),"v4")).encode()).hexdigest()
+        mode="Fit" if encoder=="copy" else frame_mode_for(cfg,c,w,h)
+        # "Fit" keeps its previous key so caches from older versions stay valid.
+        ident=(str(c.path),st.st_mtime_ns,st.st_size,encoder,shape,cfg["mute"],round(d,6),"v4")+(() if mode=="Fit" else (mode,))
+        key=hashlib.sha256(repr(ident).encode()).hexdigest()
         folder=self.cache if cfg.get("cache") and not cut else work
         dest=folder/(key+".mp4")
         if dest.exists() and dest.stat().st_size>0: progress(1); return dest
@@ -421,7 +464,7 @@ class Engine:
         if encoder=="copy": args+=["-map","0:v:0","-an","-c:v","copy","-map_metadata","-1","-avoid_negative_ts","make_zero"]
         else:
             if not cfg["mute"] and not c.audio: args+=["-f","lavfi","-i","anullsrc=r=48000:cl=stereo"]
-            args+=["-map","0:v:0","-vf",f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={fps:.8g},format=yuv420p,tpad=stop_mode=clone:stop_duration=1",
+            args+=["-map","0:v:0","-vf",f"{frame_filter(mode,w,h)},setsar=1,fps={fps:.8g},format=yuv420p,tpad=stop_mode=clone:stop_duration=1",
                    "-c:v",encoder,"-pix_fmt","yuv420p","-g",str(max(1,round(fps*2))),"-bf","0","-video_track_timescale","90000"]
             if encoder=="libx264": args+=["-preset","veryfast","-crf","18","-threads","4"]
             elif encoder=="h264_nvenc": args+=["-preset","p4","-rc","vbr","-cq","19","-b:v","0"]
@@ -452,6 +495,12 @@ class Engine:
         shape=dimensions(cfg,clips)
         job.output.parent.mkdir(parents=True,exist_ok=True)
         if job.output.exists(): raise MixerError("File đầu ra đã tồn tại; không ghi đè.")
+        # Beside the output (same drive) so the finished file only needs a rename.
+        output=job.output.parent/f".rvm-{uuid.uuid4().hex}.partial.mp4"
+        try: return self._assemble(job,cfg,encoder,shape,output,progress,on_encoder)
+        finally: output.unlink(missing_ok=True)
+
+    def _assemble(self,job,cfg,encoder,shape,output,progress,on_encoder):
         with tempfile.TemporaryDirectory(prefix="rvm-",dir=job.output.parent) as td:
             work=Path(td)
             files=[]; total=len(job.segments)
@@ -466,7 +515,6 @@ class Engine:
                     raise
                 files.append(p)
             concat=work/"list.ffconcat"; concat_file(concat,files)
-            output=work/"result.mp4"
             args=["-f","concat","-safe","0","-i",concat]
             if job.music:
                 if cfg["short_music"]=="Loop" and job.music.duration<job.duration: args+=["-stream_loop","-1"]
@@ -485,11 +533,7 @@ class Engine:
             self.run(args,job.duration,lambda v:progress(.8+.19*v)); self.checkpoint()
             actual=probe(output).duration
             if abs(actual-job.duration)>.5: raise MixerError(f"Đầu ra lệch thời lượng: {actual:.2f}s / {job.duration:.2f}s.")
-            # Exclusive output creation prevents overwriting even if another app creates it after planning.
-            with job.output.open("xb") as out:
-                try:
-                    with output.open("rb") as inp: shutil.copyfileobj(inp,out,1024*1024)
-                except BaseException:
-                    out.close(); job.output.unlink(missing_ok=True); raise
+            # Never overwrites, even if another app creates the file after planning.
+            publish(output,job.output)
             progress(1)
         return encoder

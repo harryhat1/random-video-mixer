@@ -35,6 +35,11 @@ RANDOM = {
     "Smart": "Ưu tiên clip ít được dùng, kể cả lịch sử trước đó nếu đã bật lưu.",
     "Unique": "Dùng hết kho trước khi tái sử dụng clip trong cùng batch.",
 }
+FRAMES = {
+    "Fit": "Giữ trọn hình, phần dư là viền đen.",
+    "Fill": "Phóng to cho kín khung, cắt bớt phần thừa ở rìa. Không có viền.",
+    "Blur": "Giữ trọn hình, phần dư là chính hình đó phóng to và làm mờ. Render chậm hơn.",
+}
 ACCENTS = {"Emerald": "#25b96d", "Purple": "#9060f6", "Blue": "#367bdc", "Teal": "#159c89", "Orange": "#cd7836", "Pink": "#d25c95", "Slate": "#64748b"}
 USER = Qt.ItemDataRole.UserRole
 CHECKED = Qt.CheckState.Checked
@@ -308,6 +313,8 @@ class App(QMainWindow):
             ("Độ phân giải","resolution",[("Original","Gốc"),("720p","720p · HD"),("1080p","1080p · Full HD"),("1440p","1440p · 2K"),("2160p","2160p · 4K")]),
             ("FPS","fps",[("Original","Gốc")]+[(n,n+" FPS") for n in ("24","25","30","50","60")])]:
             col=QWidget(); cl=layout(col,spacing=3); cl.addWidget(label(name,"fieldLabel")); cl.addWidget(self.combo(key,choices)); r.addWidget(col,1)
+        self.field(t,"Khi video khác tỷ lệ khung",self.combo("frame_mode",[("Fit","Viền đen"),("Fill","Cắt đầy khung"),("Blur","Nền mờ")]))
+        self.frame_hint=wrapped(); t.addWidget(self.frame_hint)
         lv.addWidget(timing)
 
         advanced,a,ah=self.card("Tùy chọn nâng cao","settings")
@@ -557,6 +564,7 @@ class App(QMainWindow):
         self.update_dynamic(); self.save_timer.start(350)
     def update_dynamic(self):
         self.method_hint.setText(METHODS.get(self.cfg["method"],""))
+        self.frame_hint.setText(FRAMES.get(self.cfg["frame_mode"],""))
         self.random_hint.setText(RANDOM.get(self.cfg["random_mode"],""))
         use_music=bool(self.cfg["use_music"])
         self.music_content.setEnabled(use_music); self.music_opacity.setOpacity(1.0 if use_music else .42)
@@ -972,7 +980,10 @@ def smoke_test(result_path):
                 for i in range(6): w.navigate(i); qt.processEvents()
             w.controls["method"].setCurrentIndex(w.controls["method"].findData("CPU Render"))
             assert w.method_hint.text()==METHODS["CPU Render"]
-            w.save(True); assert e.load_json(w.statefile,{})["method"]=="CPU Render"
+            w.controls["frame_mode"].setCurrentIndex(w.controls["frame_mode"].findData("Blur"))
+            assert w.frame_hint.text()==FRAMES["Blur"]
+            w.save(True); saved=e.load_json(w.statefile,{}); assert saved["method"]=="CPU Render" and saved["frame_mode"]=="Blur"
+            w.controls["frame_mode"].setCurrentIndex(w.controls["frame_mode"].findData("Fit"))
             w.controls["theme"].setCurrentIndex(w.controls["theme"].findData("Dark"))
             w.controls["method"].setCurrentIndex(w.controls["method"].findData("Auto"))
             w.navigate(0)

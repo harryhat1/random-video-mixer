@@ -1,7 +1,7 @@
 """Local FFmpeg engine. No network or source modifications."""
 from __future__ import annotations
 import hashlib, json, math, os, random, re, shutil, subprocess, tempfile, threading, time, uuid
-from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from fractions import Fraction
 from statistics import median
@@ -118,6 +118,59 @@ def probe(path, kind="video"):
     rot=next((int(x.get("rotation",0)) for x in s.get("side_data_list",[]) if "rotation" in x),0)
     sig=tuple(s.get(k) for k in ("codec_name","profile","level","width","height","pix_fmt","sample_aspect_ratio","field_order","time_base","r_frame_rate","avg_frame_rate","extradata_hash","color_space","color_range"))
     return Clip(path,duration,int(s.get("width",0)),int(s.get("height",0)),rate(s.get("avg_frame_rate")) or rate(s.get("r_frame_rate")),sig,a is not None,rot)
+
+class ProbeCache:
+    """Remembers FFprobe results so unchanged files are read only once.
+
+    A file is probed again whenever its size or modification time changes.
+    Errors are never remembered.
+    """
+    VERSION=1; LIMIT=100000
+    def __init__(self, path=None):
+        self.path=Path(path) if path else None; self.lock=threading.Lock(); self.items={}; self.dirty=False
+        raw=load_json(self.path,{}) if self.path else {}
+        if isinstance(raw,dict) and raw.get("version")==self.VERSION and isinstance(raw.get("items"),dict): self.items=raw["items"]
+
+    def get(self, path, kind="video"):
+        path=Path(path)
+        try: st=path.stat()
+        except OSError as ex: raise MixerError(str(ex)) from ex
+        key=kind+"|"+str(path); stamp=[st.st_size,st.st_mtime_ns]
+        with self.lock: hit=self.items.get(key)
+        try:
+            if hit and hit[0]==stamp:
+                d,w,h,fps,sig,audio,rot=hit[1]
+                return Clip(path,float(d),int(w),int(h),float(fps),tuple(sig),bool(audio),int(rot))
+        except (TypeError,ValueError,IndexError,KeyError): pass
+        c=probe(path,kind)
+        with self.lock:
+            self.items.pop(key,None)
+            self.items[key]=[stamp,[c.duration,c.width,c.height,c.fps,list(c.signature),c.audio,c.rotation]]
+            self.dirty=True
+        return c
+
+    def save(self):
+        with self.lock:
+            if not self.path or not self.dirty: return
+            while len(self.items)>self.LIMIT: del self.items[next(iter(self.items))]
+            try: save_json(self.path,{"version":self.VERSION,"items":self.items}); self.dirty=False
+            except OSError: pass  # Only a speed-up: never stop an export for it.
+
+    def many(self, paths, kind="video", cancelled=lambda:False, progress=lambda done,total:None):
+        """Probe files in parallel. Returns (clips, [(path, error)]), both in input order."""
+        paths=list(paths); found={}; errors={}
+        pool=ThreadPoolExecutor(max_workers=max(4,min(12,os.cpu_count() or 4)))
+        try:
+            futures={pool.submit(self.get,p,kind):i for i,p in enumerate(paths)}
+            for done,f in enumerate(as_completed(futures),1):
+                if cancelled(): raise Cancelled("Đã dừng.")
+                i=futures[f]
+                try: found[i]=f.result()
+                except Exception as ex: errors[i]=str(ex)
+                progress(done,len(paths))
+        finally:
+            pool.shutdown(wait=True,cancel_futures=True); self.save()
+        return [found[i] for i in sorted(found)],[(paths[i],errors[i]) for i in sorted(errors)]
 
 @dataclass(frozen=True)
 class Segment:
@@ -297,31 +350,32 @@ def plan_jobs(clips, songs, cfg, usage=None, seed=None):
     folder=Path(cfg["output"]).resolve()
     if folder.exists() and not folder.is_dir(): raise MixerError("Đường dẫn xuất không phải thư mục.")
     specs=output_specs(songs,cfg)
-    rng=random.Random(seed); used=Counter(usage or {}); reserved=set(); jobs=[]; global_pool=[]
-    mode=cfg["random_mode"]; last=None
+    rng=random.Random(seed); reserved=set(); jobs=[]; global_pool=[]
+    mode=cfg["random_mode"]; last=None; usage=usage or {}
+    # Work on plain numbers: comparing thousands of paths per segment is slow.
+    clips=list({c.path:c for c in clips}.values())
+    everything=range(len(clips)); used=[usage.get(str(c.path),0) for c in clips]
     for song,target,stem in specs:
         pool=global_pool if mode=="Unique" else []
-        if mode=="Unique" and not jobs: pool.extend(clips)
-        elif mode!="Unique": pool.extend(clips)
+        if mode!="Unique" or not jobs: pool.extend(everything)
         remaining=target; segs=[]
         while remaining>1e-6:
             if not pool:
                 if not cfg["repeat"]: raise MixerError("Không đủ source để hoàn thành batch. Bật cho phép lặp hoặc thêm source.")
-                pool.extend(clips)
-            candidates=[c for c in pool if c.path!=last]
+                pool.extend(everything)
+            candidates=[i for i in pool if i!=last]
             if not candidates:
                 # Avoid boundary repeats where another source can be chosen from a renewed cycle.
-                if len(clips)>1 and len(pool)==1 and cfg["repeat"]:
-                    other=[c for c in clips if c.path!=last and c not in pool]
-                    if other and mode!="Unique":
-                        pool.extend(other); candidates=other
-                if not candidates: candidates=pool[:]
+                if len(clips)>1 and len(pool)==1 and cfg["repeat"] and mode!="Unique":
+                    candidates=[i for i in everything if i!=last]
+                    pool.extend(candidates)
+                else: candidates=pool[:]
             if mode=="Smart":
-                low=min(used[str(c.path)] for c in candidates)
-                candidates=[c for c in candidates if used[str(c.path)]==low]
-            c=rng.choice(candidates); pool.remove(c)
+                low=min(used[i] for i in candidates)
+                candidates=[i for i in candidates if used[i]==low]
+            i=rng.choice(candidates); pool.remove(i); c=clips[i]
             d=min(remaining,c.duration)
-            segs.append(Segment(c,d)); remaining-=d; used[str(c.path)]+=1; last=c.path
+            segs.append(Segment(c,d)); remaining-=d; used[i]+=1; last=i
             if len(segs)>100000: raise MixerError("Có quá nhiều đoạn video trong một thành phẩm.")
         jobs.append(Job(song,target,unique_path(folder,stem,reserved),segs))
     return jobs

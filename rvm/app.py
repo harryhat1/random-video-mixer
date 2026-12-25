@@ -175,6 +175,7 @@ class App(QMainWindow):
         self.source=list(self.cfg["source"]); self.music=list(self.cfg["music"]); self.selected=set(self.cfg["selected"])
         self.usage=e.load_json(self.data/"usage.json",{}); self.history=e.load_json(self.data/"history.json",[])
         self.presets=e.load_json(self.data/"presets.json",{})
+        self.probes=e.ProbeCache(self.data/"probe.json")
         self.controls={}; self.icon_widgets=[]; self.nav=[]; self.busy=False; self.loading=True
         self.events=queue.Queue(); self.cancel=threading.Event(); self.pause=threading.Event()
         self.queue_timing=None; self.queue_elapsed_previous=0.; self.queue_finish_time=None
@@ -658,10 +659,8 @@ class App(QMainWindow):
         self.music_status.setText("Đang quét nhạc…")
         def worker():
             try:
-                result={}; errors={}
-                for p in e.scan(paths,e.AUDIO_EXT,recursive):
-                    try: result[str(p)]=e.probe(p,"audio")
-                    except Exception as ex: errors[str(p)]=str(ex)
+                clips,bad=self.probes.many(e.scan(paths,e.AUDIO_EXT,recursive),"audio",lambda:token!=self.scan_id)
+                result={str(c.path):c for c in clips}; errors={str(p):err for p,err in bad}
                 self.events.put(("music",(token,result,errors,auto_select,previous)))
             except Exception as ex: self.events.put(("music",(token,{},{"scan":str(ex)},False,previous)))
         threading.Thread(target=worker,daemon=True).start()
@@ -811,16 +810,18 @@ class App(QMainWindow):
         self.jobs=[]; self.queue_timing=None; self.queue_elapsed_previous=0.; self.queue_finish_time=None; self.queue_tree.setRowCount(0); self.qstatus.setText("Đang kiểm tra source và lập kế hoạch…"); self.progress.setValue(0); self.refresh_queue_eta()
         def prep():
             try:
-                clips=[]; errors=0
-                for p in e.scan(cfg["source"],e.VIDEO_EXT,cfg["recursive"],cfg["output"]):
-                    if self.cancel.is_set(): raise e.Cancelled("Đã dừng.")
-                    try: clips.append(e.probe(p))
-                    except Exception as ex: errors+=1; self.events.put(("log",f"Bỏ qua {p.name}: {ex}"))
+                started=time.monotonic()
+                files=e.scan(cfg["source"],e.VIDEO_EXT,cfg["recursive"],cfg["output"])
+                clips,bad=self.probes.many(files,"video",self.cancel.is_set,
+                    lambda done,total:self.events.put(("reading",(done,total))))
+                errors=len(bad)
+                for p,err in bad: self.events.put(("log",f"Bỏ qua {p.name}: {err}"))
+                self.events.put(("log",f"Đọc {len(files)} file source trong {time.monotonic()-started:.1f} giây"))
                 songs=[]
                 if cfg["use_music"]:
                     for p in cfg["selected"]:
                         if self.cancel.is_set(): raise e.Cancelled("Đã dừng.")
-                        songs.append(e.probe(p,"audio"))
+                        songs.append(self.probes.get(p,"audio"))
                 jobs=e.plan_jobs(clips,songs,cfg,self.usage if cfg["save_usage"] else {})
                 self.events.put(("log",f"{len(clips)} source hợp lệ · {errors} lỗi · {len(jobs)} video"))
                 self.events.put(("planned",(jobs,cfg,auto)))
@@ -905,13 +906,17 @@ class App(QMainWindow):
                 elif kind=="source_count":
                     token,n=data
                     if token==self.source_scan_id: self.source_info.setText(f"{len(self.source)} đường dẫn  •  {n} clip video")
+                elif kind=="reading":
+                    done,total=data
+                    if not self.cancel.is_set():
+                        self.qstatus.setText(f"Đang đọc source: {done}/{total} file…" if done<total else "Đang lập kế hoạch…"); self.progress.setValue(100*done//total)
                 elif kind=="planned":
                     self.jobs,self.job_cfg,auto=data
                     for j in self.jobs: self.append(self.queue_tree,[j.output.name,fmt(j.duration),len(j.segments),"Chờ","0%","Chờ","—","—"])
-                    self.set_busy(False); self.qstatus.setText(f"{len(self.jobs)} video đã lập kế hoạch")
+                    self.set_busy(False); self.qstatus.setText(f"{len(self.jobs)} video đã lập kế hoạch"); self.progress.setValue(0)
                     if auto and not self.closing and not self.cancel.is_set(): self.start_queue()
                 elif kind=="planerror":
-                    self.set_busy(False); self.qstatus.setText(data); self.log(data)
+                    self.set_busy(False); self.progress.setValue(0); self.qstatus.setText(data); self.log(data)
                     if not self.closing: self.warn("Không thể lập kế hoạch",data)
                 elif kind=="log": self.log(data)
                 elif kind=="system": self.system_status.setText(data)
@@ -964,6 +969,7 @@ class App(QMainWindow):
             if not self.closing and self.confirm("Đang xử lý","Dừng batch rồi đóng app?"):
                 self.closing=True; self.stop()
             event.ignore(); return
+        self.scan_id+=1  # Ends a music scan still reading files.
         self.save(); event.accept()
 
 def make_app():
